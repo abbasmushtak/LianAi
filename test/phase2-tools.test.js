@@ -33,13 +33,17 @@ function validImage(extra = {}) {
 test('Phase 2 tool engine and image workflow', async (t) => {
   tools.initPhase2Tools();
 
-  await t.test('registers image as implemented and other tools as disabled placeholders', () => {
+  await t.test('registers all seven tools as implemented and disabled by default', () => {
     const list = tools.listTools();
     assert.equal(list.length, 7);
     assert.equal(tools.getTool('image').implemented, true);
     assert.equal(tools.getTool('image').enabled, false);
-    assert.equal(tools.getTool('audio').implemented, false);
-    assert.equal(tools.getTool('audio').enabled, false);
+    // Completion round 2026-12-24: audio/profile/conversation/research/trends
+    // are now implemented (still disabled by default until configured).
+    for (const name of ['audio', 'profile', 'conversation_analysis', 'research', 'trends']) {
+      assert.equal(tools.getTool(name).implemented, true, name);
+      assert.equal(tools.getTool(name).enabled, false, name);
+    }
   });
 
   await t.test('disabled tools fail closed without throwing', async () => {

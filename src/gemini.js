@@ -48,7 +48,44 @@ function safeErrorMessage(error, extraSecrets = []) {
   return redact(error && error.message ? error.message : error, extraSecrets);
 }
 
-function recordUsage(model, keyIndexValue, success, error, context = {}, keyHash = null) {
+function extractUsage(response) {
+  const geminiUsage = response && response.usageMetadata;
+  if (geminiUsage) {
+    return {
+      promptTokens: geminiUsage.promptTokenCount || 0,
+      completionTokens: geminiUsage.candidatesTokenCount || 0,
+      totalTokens: geminiUsage.totalTokenCount || 0,
+    };
+  }
+  const usage = response && response.usage;
+  if (usage) {
+    return {
+      promptTokens: usage.promptTokens ?? usage.prompt_tokens ?? 0,
+      completionTokens: usage.completionTokens ?? usage.completion_tokens ?? 0,
+      totalTokens: usage.totalTokens ?? usage.total_tokens ?? 0,
+    };
+  }
+  return { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+}
+
+function maybeWarnUsageThresholds() {
+  try {
+    if (config.geminiMaxPerDay > 0) {
+      const daily = db.countApiUsageToday();
+      if (daily >= Math.ceil(config.geminiMaxPerDay * 0.8)) {
+        logger.warn('gemini', `تنبيه استهلاك: طلبات اليوم ${daily}/${config.geminiMaxPerDay} (بلغت 80% أو أكثر من الحد اليومي)`);
+      }
+    }
+    if (config.geminiMaxTokensPerDay > 0) {
+      const tokens = db.countApiUsageTokensToday();
+      if (tokens >= Math.ceil(config.geminiMaxTokensPerDay * 0.8)) {
+        logger.warn('gemini', `تنبيه استهلاك: توكنات اليوم ${tokens}/${config.geminiMaxTokensPerDay} (بلغت 80% أو أكثر من الميزانية اليومية)`);
+      }
+    }
+  } catch (e) { /* التحذير لا يجب أن يكسر الطلب الناجح */ }
+}
+
+function recordUsage(model, keyIndexValue, success, error, context = {}, keyHash = null, usage = null) {
   try {
     db.logApiUsage({
       provider: context.provider || config.aiProvider,
@@ -58,7 +95,11 @@ function recordUsage(model, keyIndexValue, success, error, context = {}, keyHash
       userId: context.userId ?? null,
       success,
       error: error ? safeErrorMessage(error, context.secrets || []) : null,
+      promptTokens: usage ? usage.promptTokens : 0,
+      completionTokens: usage ? usage.completionTokens : 0,
+      totalTokens: usage ? usage.totalTokens : 0,
     });
+    if (success) maybeWarnUsageThresholds();
   } catch (e) {
     logger.error('gemini', `تعذر تسجيل استهلاك API: ${e.message}`);
   }
@@ -69,6 +110,7 @@ function databaseCount(kind, userId = null) {
   // converts this error into a fail-closed QUOTA_CHECK_FAILED response.
   if (kind === 'minute') return db.countApiUsageLastMinute(userId);
   if (kind === 'month') return db.countApiUsageMonth(userId);
+  if (kind === 'tokens') return db.countApiUsageTokensToday(userId);
   return db.countApiUsageToday(userId);
 }
 
@@ -82,10 +124,12 @@ function checkLimits(userId = null) {
   let userDbMinute = 0;
   let userDbDay = 0;
   let userDbMonth = 0;
+  let tokensToday = 0;
   try {
     globalDbMinute = databaseCount('minute');
     globalDbDay = databaseCount('day');
     globalDbMonth = databaseCount('month');
+    if (config.geminiMaxTokensPerDay > 0) tokensToday = databaseCount('tokens');
     if (userId != null) {
       userDbMinute = databaseCount('minute', userId);
       userDbDay = databaseCount('day', userId);
@@ -110,7 +154,7 @@ function checkLimits(userId = null) {
     ? daily
     : Math.max(userDayCount.get(userId) || 0, userDbDay);
   const userMonthly = userId == null ? monthly : userDbMonth;
-  const usage = { minuteUsage, daily, monthly, userMinuteUsage, userDaily, userMonthly };
+  const usage = { minuteUsage, daily, monthly, userMinuteUsage, userDaily, userMonthly, tokensToday };
   if (config.geminiMaxPerMinute > 0 && minuteUsage >= config.geminiMaxPerMinute) {
     return { ok: false, reason: 'تجاوز الحد العام للطلبات في الدقيقة', code: 'RATE_LIMIT', scope: 'global', ...usage };
   }
@@ -122,6 +166,9 @@ function checkLimits(userId = null) {
   }
   if (config.geminiMaxPerMonth > 0 && monthly >= config.geminiMaxPerMonth) {
     return { ok: false, reason: 'تجاوز الحد العام الشهري', code: 'QUOTA_EXCEEDED', scope: 'global', ...usage };
+  }
+  if (config.geminiMaxTokensPerDay > 0 && tokensToday >= config.geminiMaxTokensPerDay) {
+    return { ok: false, reason: 'تجاوز ميزانية التوكنات اليومية', code: 'TOKEN_BUDGET_EXCEEDED', scope: 'global', ...usage };
   }
   return { ok: true, ...usage };
 }
@@ -238,7 +285,7 @@ async function generateWithContents(systemPrompt, contents, options = {}) {
           },
         });
         const text = responseText(response);
-        recordUsage(options.model || config.geminiModel, attempt, true, null, context, keyRef.hash);
+        recordUsage(options.model || config.geminiModel, attempt, true, null, context, keyRef.hash, extractUsage(response));
         manager.markUsed(keyRef);
         if (attempt > 0) logger.info('gemini', `نجح بعد ${attempt} محاولة (مفتاح ${attempt})`);
         return text;
@@ -288,6 +335,42 @@ async function generateVideo(systemPrompt, { text = '', video, history = [], sig
   return generateWithContents(systemPrompt, contents, { ...options, temperature: 0.2, abortSignal: signal, userId });
 }
 
+async function testProviderConnection(providerName = null) {
+  const provider = providerName || config.aiProvider || 'gemini';
+  const adapter = providerRouter.getProvider(provider);
+  if (!adapter) return { provider, ok: false, errorCode: 'PROVIDER_NOT_FOUND', durationMs: 0 };
+  let keys = [];
+  try { keys = new providerRouter.KeyManager(provider).keys(); } catch (e) { keys = []; }
+  if (!keys.length) return { provider, ok: false, errorCode: 'NO_API_KEYS', durationMs: 0 };
+  const startedAt = Date.now();
+  try {
+    const response = await providerRouter.generate(provider, {
+      apiKey: keys[0].key,
+      model: provider === 'gemini' ? config.geminiModel : (config.aiFallbackModel || config.geminiModel),
+      contents: [{ role: 'user', parts: [{ text: 'ping' }] }],
+      config: { temperature: 0 },
+    });
+    responseText(response);
+    return { provider, ok: true, durationMs: Date.now() - startedAt };
+  } catch (e) {
+    return {
+      provider,
+      ok: false,
+      errorCode: (e && e.code) || classifyError(e),
+      durationMs: Date.now() - startedAt,
+    };
+  }
+}
+
+async function generateAudio(systemPrompt, { text = '', audio, history = [], signal, userId, ...options } = {}) {
+  if (!audio || !Buffer.isBuffer(audio.data) || !String(audio.mimeType || '').startsWith('audio/')) throw new Error('بيانات الصوت غير صالحة لإرسالها إلى Gemini');
+  const parts = [];
+  if (String(text || '').trim()) parts.push({ text: String(text) });
+  parts.push({ inlineData: { data: audio.data.toString('base64'), mimeType: audio.mimeType } });
+  const contents = [...textHistory(history), { role: 'user', parts }];
+  return generateWithContents(systemPrompt, contents, { ...options, temperature: 0.2, abortSignal: signal, userId });
+}
+
 function loadSettings() {
   try {
     const model = db.getSetting('gemini.model', null);
@@ -302,6 +385,8 @@ function loadSettings() {
     if (Number.isFinite(perUserDay) && perUserDay > 0) config.geminiMaxPerUserDay = perUserDay;
     const perMonth = Number(db.getSetting('gemini.max_per_month', null));
     if (Number.isFinite(perMonth) && perMonth > 0) config.geminiMaxPerMonth = perMonth;
+    const tokensPerDay = Number(db.getSetting('gemini.max_tokens_per_day', null));
+    if (Number.isFinite(tokensPerDay) && tokensPerDay > 0) config.geminiMaxTokensPerDay = tokensPerDay;
   } catch (e) { logger.warn('gemini', `تعذر تحميل إعدادات المزود: ${e.message}`); }
 }
 
@@ -328,9 +413,12 @@ module.exports = {
   generate,
   generateMultimodal,
   generateVideo,
+  generateAudio,
   getStatus,
   checkLimits,
   loadSettings,
   classifyError,
+  testProviderConnection,
+  extractUsage,
   registerProvider: providerRouter.registerProvider,
 };

@@ -63,6 +63,29 @@ function dataBlock(label, value) {
   return security.untrustedBlock(label, typeof value === 'string' ? value : JSON.stringify(value));
 }
 
+function daypartLabel(hour) {
+  if (hour < 5) return 'ليل';
+  if (hour < 12) return 'صباح';
+  if (hour < 17) return 'ظهر/عصر';
+  if (hour < 21) return 'مساء';
+  return 'ليل';
+}
+
+function localTimeDescription(user, date = new Date()) {
+  const timeZone = (user && user.timezone) || config.timezone;
+  try {
+    const formatter = new Intl.DateTimeFormat('en-CA', {
+      timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23', weekday: 'long',
+    });
+    const parts = Object.fromEntries(formatter.formatToParts(date).map((part) => [part.type, part.value]));
+    const hour = Number(parts.hour) % 24;
+    return `الوقت المحلي للمستخدم (${timeZone}): ${parts.weekday} ${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute} (${daypartLabel(hour)}).`;
+  } catch (e) {
+    return null;
+  }
+}
+
 function buildSystemPrompt(user, memories, recentMessages, context = {}) {
   const p = getPersonality();
   const parts = [];
@@ -112,6 +135,8 @@ function buildSystemPrompt(user, memories, recentMessages, context = {}) {
 
   const referenceTime = new Date().toISOString();
   parts.push(`وقت النظام المرجعي UTC: ${referenceTime} | المنطقة الافتراضية: ${config.timezone}. استخدم هذا الوقت بدل تخمين النموذج.`);
+  const localTime = localTimeDescription(user);
+  if (localTime) parts.push(localTime);
   if (user || context.relationship) {
     const relationship = context.relationship || {};
     const profile = {
@@ -167,6 +192,7 @@ function buildSystemPrompt(user, memories, recentMessages, context = {}) {
 }
 
 function updatePersonality(patch = {}, adminId = null) {
+  const personalityRevisionBeforeUpdate = getPersonalityRevision();
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('تعديل الشخصية غير صالح');
   const current = JSON.parse(JSON.stringify(getPersonality()));
   const updated = JSON.parse(JSON.stringify(current));
@@ -199,11 +225,13 @@ function updatePersonality(patch = {}, adminId = null) {
   fs.renameSync(temporary, config.personalityPath);
   personality = updated;
   personalityRevision = crypto.createHash('sha256').update(JSON.stringify(updated)).digest('hex').slice(0, 16);
-  if (adminId != null) db.audit(adminId, 'personality.update', `version=${version}; fields=${Object.keys(patch).join(',')}`);
+  if (adminId != null) db.audit(adminId, 'personality.update', `version=${version}; fields=${Object.keys(patch).join(',')}`, true,
+    { previousValue: personalityRevisionBeforeUpdate, newValue: version });
   return updated;
 }
 
 function restorePersonalityVersion(version, adminId = null) {
+  const previousRevision = getPersonalityRevision();
   const db = require('./db');
   const row = db.getPromptVersions('personality').find((item) => item.version === version);
   if (!row) throw new Error('نسخة الشخصية غير موجودة');
@@ -215,7 +243,8 @@ function restorePersonalityVersion(version, adminId = null) {
   loadPersonality();
   const record = db.getPromptVersions('personality').find((item) => item.version === version);
   if (record) db.setActivePromptVersion(record.id, true);
-  if (adminId != null) db.audit(adminId, 'personality.restore', `version=${version}`);
+  if (adminId != null) db.audit(adminId, 'personality.restore', `version=${version}`, true,
+    { previousValue: previousRevision, newValue: getPersonalityRevision() });
   return getPersonality();
 }
 
@@ -228,4 +257,6 @@ module.exports = {
   restorePersonalityVersion,
   normalizeReplyPunctuation,
   buildSystemPrompt,
+  localTimeDescription,
+  daypartLabel,
 };

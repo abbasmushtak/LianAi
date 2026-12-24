@@ -70,6 +70,24 @@ function extractCandidates(userText) {
     add(candidate('relationship', 'initiative_preference', `تفضيل تواصل: ${cleanCandidateText(match[0] + (match[1] ? ` ${match[1]}` : ''))}`, 0.75));
   }
 
+  // Additional explicit self-statements: job, study, goal, dislike, plan.
+  // All go through candidate(), which rejects sensitive content; nothing is
+  // inferred about identity, age, or gender.
+  match = text.match(/(?:أشتغل|اشتغل)\s+(?:في|كـ|بـ|بصفتي)?\s*(.{2,80})/i) || text.match(/(?:وظيفتي|عملي هو)\s*(?:هو\s*)?(.{2,80})/i);
+  if (match) add(candidate('semantic', 'job', `عمل معلن: ${match[1]}`, 0.85));
+
+  match = text.match(/(?:أدرس|ادرس)\s+(?:في|بـ)?\s*(.{2,80})/i) || text.match(/(?:طالب(?:ة)?)\s+(?:في|بكلية|بجامعة)\s*(.{2,80})/i);
+  if (match) add(candidate('semantic', 'study', `دراسة معلنة: ${match[1]}`, 0.85));
+
+  match = text.match(/(?:هدفي|أطمح أن|أريد أن أصبح|ناوي أصير)\s*(?:أن\s*)?(.{2,100})/i);
+  if (match) add(candidate('semantic', 'goal', `هدف معلن: ${match[1]}`, 0.82));
+
+  match = text.match(/(?:ما أحب|لا أحب|أكره|ما يعجبني|ما أطيق)\s+(.{2,100})/i);
+  if (match) add(candidate('semantic', 'dislike', `عدم إعجاب معلن: ${match[1]}`, 0.82));
+
+  match = text.match(/(?:أخطط|أنخطط|رح أسوي|راح أسوي|ناوي أسوي|ناوي أعمل)\s+(?:لـ|أن\s*)?(.{2,100})/i);
+  if (match) add(candidate('semantic', 'plan', `خطة معلنة: ${match[1]}`, 0.8));
+
   // Explicitly reported events only. We do not infer events from ordinary chat.
   match = text.match(/(?:بدأت|بدأ|اشتريت|سافرت|انتهيت من|أنهيت من)\s*(.+)/i);
   if (match) add(candidate('episodic', 'event', `حدث ذكره المستخدم: ${match[0]} ${match[1]}`, 0.72, {
@@ -169,17 +187,47 @@ function updateMemoryFromConversation(userId, userText, assistantText, options =
   return { saved, proposals, skippedSensitive: false, memories, explicitConsent };
 }
 
+function normalizeArabicText(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/[\u064B-\u0652\u0640]/g, '')
+    .replace(/[إأآ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي');
+}
+
+function memoryTokens(value) {
+  return new Set(normalizeArabicText(value).split(/[^\p{L}\p{N}_]+/u).filter((word) => word.length > 1));
+}
+
 function getRelevantMemories(userId, currentText = '', limit = 30) {
   const memories = db.getActiveMemories(userId, 1000);
-  const words = String(currentText || '').toLowerCase().split(/[^\p{L}\p{N}_]+/u).filter((word) => word.length > 1);
-  if (!words.length) return memories.slice(0, limit);
-  return memories.map((memory) => {
-    const content = String(memory.content || '').toLowerCase();
-    const score = words.reduce((total, word) => total + (content.includes(word) ? 1 : 0), 0);
+  const queryTokens = memoryTokens(currentText);
+  if (!queryTokens.size) return memories.slice(0, limit);
+  const scored = memories.map((memory) => {
+    const contentTokens = memoryTokens(`${memory.content || ''} ${memory.category || ''}`);
+    const categoryTokens = memoryTokens(memory.category || '');
+    let score = 0;
+    for (const token of queryTokens) {
+      if (categoryTokens.has(token)) score += 3;
+      else if (contentTokens.has(token)) score += 2;
+      else if (token.length >= 3 && [...contentTokens].some((entry) => entry.length >= 3 && (entry.includes(token) || token.includes(entry)))) score += 1;
+    }
+    if (memory.verified) score += 0.5;
+    if (memory.is_explicit) score += 0.25;
     return { memory, score };
   }).filter((entry) => entry.score > 0)
-    .sort((a, b) => b.score - a.score || String(b.memory.updated_at).localeCompare(String(a.memory.updated_at)))
-    .slice(0, limit).map((entry) => entry.memory);
+    .sort((a, b) => b.score - a.score || String(b.memory.updated_at).localeCompare(String(a.memory.updated_at)));
+  if (!scored.length) {
+    // No lexical overlap: fall back to the most recently updated few
+    // memories only, instead of injecting the whole memory store.
+    return [...memories]
+      .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')))
+      .slice(0, Math.min(limit, 5));
+  }
+  return scored.slice(0, limit).map((entry) => entry.memory);
 }
 
 function getContextForUser(userId, currentText = '') {
@@ -241,6 +289,30 @@ function updateAdminMemory(memoryId, fields, adminId) {
   return updated ? db.getMemoryById(memoryId) : null;
 }
 
+function reanalyzeUserMessages(userId, options = {}) {
+  const rows = db.getUserMessages(userId, options.limit || 200);
+  let scanned = 0;
+  let saved = 0;
+  let proposals = 0;
+  for (const row of rows) {
+    const text = String(row.text || '');
+    if (!text || isSensitive(text)) continue;
+    scanned++;
+    const update = updateMemoryFromConversation(userId, text, '', {
+      userConsent: false,
+      sourceRef: `message:${row.id}`,
+      messageId: row.telegram_message_id || null,
+    });
+    saved += update.saved || 0;
+    proposals += update.proposals || 0;
+  }
+  if (options.actorId != null && (saved > 0 || options.auditAlways)) {
+    db.audit(options.actorId, 'memory.reanalyze', `user_id=${userId}; scanned=${scanned}; saved=${saved}; proposals=${proposals}`, true,
+      { previousValue: null, newValue: `saved=${saved}` });
+  }
+  return { scanned, saved, proposals };
+}
+
 module.exports = {
   isSensitive,
   extractCandidates,
@@ -248,11 +320,13 @@ module.exports = {
   detectForgetRequest,
   updateMemoryFromConversation,
   getRelevantMemories,
+  normalizeArabicText,
   getContextForUser,
   reviewMemory,
   setMemoryConsent,
   deleteMemory,
   forgetMemories,
+  reanalyzeUserMessages,
   addAdminMemory,
   updateAdminMemory,
 };

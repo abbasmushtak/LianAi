@@ -131,12 +131,13 @@ function getMedia(message, telegramClient) {
   const mimeType = file && file.mimeType ? String(file.mimeType).toLowerCase() : '';
   const isPhoto = message.media instanceof Api.MessageMediaPhoto;
   const isImage = isPhoto || mimeType.startsWith('image/');
-  const isVideo = !isImage && mimeType.startsWith('video/');
-  if (!isImage && !isVideo) return null;
+  const isAudio = !isImage && (mimeType.startsWith('audio/') || Boolean(message.voice) || Boolean(message.audio));
+  const isVideo = !isImage && !isAudio && mimeType.startsWith('video/');
+  if (!isImage && !isVideo && !isAudio) return null;
   const declaredSize = file && file.size != null ? Number(file.size) : null;
   return {
-    kind: isVideo ? 'video' : 'image',
-    mimeType: mimeType || (isVideo ? 'video/mp4' : 'image/jpeg'),
+    kind: isAudio ? 'audio' : (isVideo ? 'video' : 'image'),
+    mimeType: mimeType || (isAudio ? 'audio/ogg' : (isVideo ? 'video/mp4' : 'image/jpeg')),
     size: Number.isFinite(declaredSize) && declaredSize > 0 ? declaredSize : null,
     // Lazy download: pending users must not trigger a media download before approval.
     download: () => telegramClient.downloadMedia(message),

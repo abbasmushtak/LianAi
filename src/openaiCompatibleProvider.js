@@ -143,7 +143,7 @@ function createAdapter(options = {}) {
     if (!text.trim()) {
       throw providerError('رد فارغ من المزود البديل', { code: 'INVALID_PROVIDER_RESPONSE' });
     }
-    return { text };
+    return { text, usage: payload.usage || null };
   };
 }
 

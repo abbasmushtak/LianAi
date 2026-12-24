@@ -9,6 +9,10 @@ const db = require('./db');
 const logger = require('./logger');
 const imageTool = require('./tools/image');
 const videoTool = require('./tools/video');
+const audioTool = require('./tools/audio');
+const profileTool = require('./tools/profile');
+const conversationAnalysisTool = require('./tools/conversationAnalysis');
+const researchTool = require('./tools/research');
 
 const registry = new Map();
 const TOOL_NAME_PATTERN = /^[a-z][a-z0-9_]*$/;
@@ -134,6 +138,11 @@ function restoreToolStates() {
   const environmentTools = {
     image: config.toolImageEnabled,
     video: config.toolVideoEnabled,
+    audio: config.toolAudioEnabled,
+    profile: config.toolProfileEnabled,
+    conversation_analysis: config.toolConversationAnalysisEnabled,
+    research: config.toolResearchEnabled,
+    trends: config.toolTrendsEnabled,
   };
   for (const tool of registry.values()) {
     if (!tool.implemented) {
@@ -186,14 +195,86 @@ function initPhase2Tools() {
       validateResult: videoTool.validateResult,
       run: videoTool.run,
     },
-    // Deferred by owner decision record (DECISIONS.md): registered and
-    // permanently disabled until the linked decision is approved. Enabling
-    // any of these throws TOOL_NOT_IMPLEMENTED — there is no silent fallback.
-    { name: 'audio', label: 'تحليل الصوت', description: 'مؤجلة رسمياً حتى اعتماد مزود STT (D-10)', implemented: false },
-    { name: 'profile', label: 'تحليل الحسابات', description: 'مؤجلة رسمياً — تحتاج قرار مالك ونطاق خصوصية معتمداً', implemented: false },
-    { name: 'conversation_analysis', label: 'تحليل محادثات قديمة', description: 'مؤجلة رسمياً بانتظار صيغ الاستيراد (D-03)؛ الاستيراد الأساسي موجود في conversationImporter', implemented: false },
-    { name: 'research', label: 'بحث خارجي', description: 'مؤجلة رسمياً — تحتاج اعتماد مزود (D-09) وقائمة نطاقات صريحة ومهايئاً منفذاً', implemented: false },
-    { name: 'trends', label: 'الترندات', description: 'مؤجلة رسمياً — تحتاج اعتماد مصدر بيانات (D-09)', implemented: false },
+    {
+      name: 'audio',
+      label: 'تحليل الصوت والتفريغ',
+      description: 'تفريغ الرسائل الصوتية وفهم محتواها عبر Gemini (D-10) — معطلة افتراضياً وتحتاج حد حجم',
+      implemented: true,
+      enabled: config.toolAudioEnabled,
+      allowedRoles: ['user', 'admin'],
+      requiredInputs: ['audio'],
+      inputSchema: audioTool.INPUT_SCHEMA,
+      outputSchema: audioTool.OUTPUT_SCHEMA,
+      capabilities: ['speech_transcription', 'audio_understanding'],
+      timeoutMs: config.toolTimeoutMs,
+      validateInput: audioTool.validateInput,
+      validateResult: audioTool.validateResult,
+      run: audioTool.run,
+    },
+    {
+      name: 'profile',
+      label: 'تحليل الحسابات',
+      description: 'تحليل وصفي لنص حساب يقدمه المستخدم فقط (بلا جلب من المنصات وبلا استنتاجات هوية)',
+      implemented: true,
+      enabled: config.toolProfileEnabled,
+      allowedRoles: ['user', 'admin'],
+      requiredInputs: ['profileText'],
+      inputSchema: profileTool.INPUT_SCHEMA,
+      outputSchema: profileTool.OUTPUT_SCHEMA,
+      capabilities: ['profile_analysis'],
+      timeoutMs: config.toolTimeoutMs,
+      validateInput: profileTool.validateInput,
+      validateResult: profileTool.validateResult,
+      run: profileTool.run,
+    },
+    {
+      name: 'conversation_analysis',
+      label: 'تحليل محادثات سابقة',
+      description: 'فصل أطراف وأسلوب ومواضيع من نص محادثة مقدم (دون حفظ؛ الاعتماد في مسار الاستيراد)',
+      implemented: true,
+      enabled: config.toolConversationAnalysisEnabled,
+      allowedRoles: ['user', 'admin'],
+      requiredInputs: ['text'],
+      inputSchema: conversationAnalysisTool.INPUT_SCHEMA,
+      outputSchema: conversationAnalysisTool.OUTPUT_SCHEMA,
+      capabilities: ['conversation_analysis'],
+      timeoutMs: config.toolTimeoutMs,
+      validateInput: conversationAnalysisTool.validateInput,
+      validateResult: conversationAnalysisTool.validateResult,
+      run: conversationAnalysisTool.run,
+    },
+    {
+      name: 'research',
+      label: 'بحث خارجي',
+      description: 'بحث عبر مصدر HTTPS يضبطه المالك (RESEARCH_API_URL) مع قائمة نطاقات صريحة',
+      implemented: true,
+      enabled: config.toolResearchEnabled,
+      allowedRoles: ['user', 'admin'],
+      requiredInputs: ['query'],
+      inputSchema: researchTool.INPUT_SCHEMA,
+      outputSchema: researchTool.OUTPUT_SCHEMA,
+      capabilities: ['external_research'],
+      timeoutMs: config.toolTimeoutMs,
+      validateInput: researchTool.validateInput,
+      validateResult: researchTool.validateResult,
+      run: researchTool.run,
+    },
+    {
+      name: 'trends',
+      label: 'الترندات',
+      description: 'ترندات عبر مصدر البحث نفسه (ليست بيانات منصات مباشرة)',
+      implemented: true,
+      enabled: config.toolTrendsEnabled,
+      allowedRoles: ['user', 'admin'],
+      requiredInputs: [],
+      inputSchema: researchTool.TRENDS_INPUT_SCHEMA,
+      outputSchema: researchTool.OUTPUT_SCHEMA,
+      capabilities: ['trends'],
+      timeoutMs: config.toolTimeoutMs,
+      validateInput: researchTool.validateTrendsInput,
+      validateResult: researchTool.validateResult,
+      run: researchTool.runTrends,
+    },
   ];
   for (const definition of definitions) {
     if (!registry.has(definition.name)) registerTool(definition.name, definition);
@@ -232,10 +313,12 @@ function setToolEnabled(name, enabled, context = {}) {
   } catch (e) {
     throw makeToolError('SETTINGS_FAILED', `تعذر حفظ حالة الأداة: ${e.message}`);
   }
+  const previousState = tool.enabled;
   tool.enabled = nextState;
   if (context.adminId != null) {
     try {
-      db.audit(context.adminId, `tool.${nextState ? 'enable' : 'disable'}`, `tool=${tool.name}`);
+      db.audit(context.adminId, `tool.${nextState ? 'enable' : 'disable'}`, `tool=${tool.name}`, true,
+        { previousValue: String(previousState), newValue: String(nextState) });
     } catch (e) {
       logger.error('tools', `تعذر تسجيل تدقيق الأداة: ${e.message}`);
     }

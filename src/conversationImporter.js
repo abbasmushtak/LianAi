@@ -123,8 +123,8 @@ function normalizeMessages(rows, options = {}) {
   });
 }
 
-function analyzeWritingStyle(messages) {
-  const own = messages.filter((message) => message.role === 'user');
+function analyzeWritingStyle(messages, role = 'user') {
+  const own = messages.filter((message) => message.role === role);
   const lengths = own.map((message) => message.text.length);
   const words = own.join(' ').split(/[^\p{L}\p{N}_]+/u).filter(Boolean);
   const frequencies = new Map();
@@ -187,7 +187,11 @@ function analyzeImport(input, options = {}) {
     messageCount: messages.length,
     ownMessageCount: ownMessages.length,
     unknownPartyCount: unknown,
-    writingStyle: analyzeWritingStyle(messages),
+    writingStyle: analyzeWritingStyle(messages, 'user'),
+    writingStyles: {
+      user: analyzeWritingStyle(messages, 'user'),
+      other: analyzeWritingStyle(messages, 'other'),
+    },
     topics: topicAnalysis.topics,
     lastTopic: topicAnalysis.lastTopic,
     memoryDrafts,

@@ -13,6 +13,7 @@ const tools = require('./tools');
 const security = require('./security');
 const scheduler = require('./scheduler');
 const importer = require('./conversationImporter');
+const memory = require('./memory');
 
 let bot = null;
 const pendingImports = new Map();
@@ -67,7 +68,8 @@ async function changeStatus(ctx, telegramId, status) {
   if (!user) return ctx.reply('المستخدم غير موجود.');
   const previous = user.status;
   db.setUserStatus(telegramId, status);
-  db.audit(ctx.from.id, `user.${status.toLowerCase()}`, `telegram_id=${telegramId}; previous=${previous}; new=${status}; success=1`);
+  db.audit(ctx.from.id, `user.${status.toLowerCase()}`, `telegram_id=${telegramId}; success=1`, true,
+    { previousValue: previous, newValue: status });
   if (status === 'APPROVED') {
     try { await layan.sendMessage(telegramId, 'تم قبولك في PROJECT L أرسل رسالتك مرة أخرى لنبدأ المحادثة'); }
     catch (e) { logger.warn('admin', `تم القبول لكن تعذر إشعار المستخدم ${telegramId}`); }
@@ -94,7 +96,7 @@ function startAdminBot() {
 
   bot.start(async (ctx) => ctx.reply('مرحباً بك في مركز إدارة PROJECT L 🎛️', mainMenu()));
   bot.command('help', async (ctx) => ctx.reply(
-    'الأوامر الرئيسية:\n/dashboard\n/users [بحث]\n/pending\n/user <id>\n/approve <id>\n/reject <id>\n/block <id>\n/unblock <id>\n/pause <id>\n/memory <id>\n/reviews\n/relationship <id>\n/personality\n/conversations\n/tools\n/scheduler\n/security\n/audit\n/backups',
+    'الأوامر الرئيسية:\n/dashboard\n/users [بحث]\n/pending\n/user <id>\n/approve <id>\n/reject <id>\n/block <id>\n/unblock <id>\n/pause <id>\n/memory <id>\n/reviews\n/relationship <id>\n/personality\n/conversations\n/tools\n/scheduler\n/security\n/audit\n/backups\n/testgemini\n/reanalyze <id>\n/categories\n/systempause\n/systemresume',
     mainMenu()
   ));
   bot.command('dashboard', async (ctx) => showDashboard(ctx));
@@ -146,6 +148,14 @@ function startAdminBot() {
   bot.command('restore', async (ctx) => restoreBackup(ctx));
   bot.command('audit', async (ctx) => showAudit(ctx));
   bot.command('logs', async (ctx) => showLogs(ctx));
+  bot.command('testgemini', async (ctx) => testGemini(ctx));
+  bot.command('reanalyze', async (ctx) => reanalyzeMemory(ctx));
+  bot.command('categories', async (ctx) => showRelationships(ctx));
+  bot.command('addcategory', async (ctx) => addCategory(ctx));
+  bot.command('editcategory', async (ctx) => editCategory(ctx));
+  bot.command('deletecategory', async (ctx) => deleteCategory(ctx));
+  bot.command('systempause', async (ctx) => setIntake(ctx, true));
+  bot.command('systemresume', async (ctx) => setIntake(ctx, false));
 
   bot.action('dash', async (ctx) => { await ctx.answerCbQuery(); await showDashboard(ctx); });
   bot.action('users', async (ctx) => { await ctx.answerCbQuery(); await showUsers(ctx); });
@@ -569,7 +579,7 @@ async function showScheduler(ctx) {
 
 async function showSystem(ctx) {
   const stats = db.getStats();
-  await ctx.reply(`⚙️ النظام\nحساب ليان: ${layan.isRunning() ? 'يعمل' : 'متوقف'}\nالمستخدمون: ${stats.users}\nالرسائل: ${stats.messages}\nالذاكرة: ${stats.memories}\nالمنطقة: ${config.timezone}\nالموافقة مطلوبة: ${config.requireApproval ? 'نعم' : 'لا'}`, mainMenu());
+  await ctx.reply(`⚙️ النظام\nحساب ليان: ${layan.isRunning() ? 'يعمل' : 'متوقف'}\nالمستخدمون: ${stats.users}\nالرسائل: ${stats.messages}\nالذاكرة: ${stats.memories}\nالمنطقة: ${config.timezone}\nالموافقة مطلوبة: ${config.requireApproval ? 'نعم' : 'لا'}\nاستقبال الطلبات: ${db.isIntakePaused() ? 'متوقف إدارياً' : 'يعمل'}`, mainMenu());
 }
 
 async function showSecurity(ctx) {
@@ -608,10 +618,89 @@ async function showBackups(ctx) {
   await ctx.reply(files.length ? `💾 النسخ\n${files.join('\n')}\nاستخدم /restore <filename>` : 'لا توجد نسخ احتياطية.', mainMenu());
 }
 
+async function testGemini(ctx) {
+  const provider = args(ctx)[0] || null;
+  const result = await gemini.testProviderConnection(provider);
+  await ctx.reply(result.ok
+    ? `✅ اتصال ${result.provider} ناجح (${result.durationMs}ms)`
+    : `❌ اتصال ${result.provider} فشل: ${result.errorCode} (${result.durationMs}ms)`, mainMenu());
+}
+
+async function reanalyzeMemory(ctx) {
+  const telegramId = idArg(ctx);
+  if (!telegramId) return ctx.reply('الاستخدام: /reanalyze <telegram_id>');
+  const user = db.getUserByTelegramId(telegramId);
+  if (!user) return ctx.reply('المستخدم غير موجود.');
+  const result = memory.reanalyzeUserMessages(user.id, { actorId: ctx.from.id });
+  return ctx.reply(`🔁 إعادة تحليل ذاكرة ${telegramId}: فُحصت ${result.scanned} رسالة، مقترحات جديدة ${result.saved} (منها بانتظار المراجعة ${result.proposals}).`, mainMenu());
+}
+
+function categoryKeyArg(ctx) {
+  const text = String(ctx.message && ctx.message.text || '');
+  const quoted = text.match(/"([^"]+)"/);
+  if (quoted) return quoted[1];
+  return args(ctx)[0] || null;
+}
+
+async function addCategory(ctx) {
+  const key = categoryKeyArg(ctx);
+  const parts = args(ctx);
+  const nameAr = parts.slice(1).join(' ').trim();
+  if (!key || !nameAr) return ctx.reply('الاستخدام: /addcategory <Key> <الاسم العربي> — للمفاتيح متعددة الكلمات ضعها بين علامتي تنصيص');
+  try {
+    db.saveRelationshipCategory(key, { name: key, name_ar: nameAr });
+    db.audit(ctx.from.id, 'category.add', `key=${key}`, true, { previousValue: null, newValue: nameAr });
+    return ctx.reply(`تمت إضافة التصنيف ${key} (${nameAr}).`, mainMenu());
+  } catch (e) { return ctx.reply(`تعذر الإضافة: ${e.message}`); }
+}
+
+async function editCategory(ctx) {
+  const key = categoryKeyArg(ctx);
+  const field = args(ctx).find((part, index) => index > 0 && !String(ctx.message.text).includes(`"${part}"`));
+  const allowed = ['name', 'name_ar', 'description', 'communication_style', 'initiative_level', 'familiarity_min', 'familiarity_max', 'is_active'];
+  if (!key || !field || !allowed.includes(field)) {
+    return ctx.reply(`الاستخدام: /editcategory <Key> <${allowed.join('|')}> <القيمة>`);
+  }
+  const text = String(ctx.message.text || '');
+  const valueText = text.slice(text.indexOf(field) + field.length).trim();
+  if (!valueText) return ctx.reply('القيمة مفقودة.');
+  const value = ['familiarity_min', 'familiarity_max', 'is_active'].includes(field) ? Number(valueText) : valueText;
+  try {
+    const before = db.getRelationshipCategory(key);
+    if (!before) return ctx.reply('التصنيف غير موجود.');
+    db.saveRelationshipCategory(key, { [field]: value });
+    db.audit(ctx.from.id, 'category.edit', `key=${key}; field=${field}`, true,
+      { previousValue: String(before[field] ?? ''), newValue: String(value) });
+    return ctx.reply(`تم تحديث ${field} للتصنيف ${key}.`, mainMenu());
+  } catch (e) { return ctx.reply(`تعذر التعديل: ${e.message}`); }
+}
+
+async function deleteCategory(ctx) {
+  const key = args(ctx).join(' ');
+  const quoted = String(ctx.message && ctx.message.text || '').match(/"([^"]+)"/);
+  const categoryKey = quoted ? quoted[1] : key.trim();
+  if (!categoryKey) return ctx.reply('الاستخدام: /deletecategory <Key> — للمفاتيح متعددة الكلمات ضعها بين علامتي تنصيص');
+  try {
+    const result = db.deleteRelationshipCategory(categoryKey);
+    db.audit(ctx.from.id, 'category.delete', `key=${categoryKey}`, true,
+      { previousValue: categoryKey, newValue: result.deactivated ? 'deactivated' : 'deleted' });
+    return ctx.reply(result.deactivated
+      ? `التصنيف ${categoryKey} مستخدم من ${result.users} مستخدم؛ تم تعطيله بدل حذفه.`
+      : `تم حذف التصنيف ${categoryKey}.`, mainMenu());
+  } catch (e) { return ctx.reply(`تعذر الحذف: ${e.message}`); }
+}
+
+async function setIntake(ctx, paused) {
+  db.setIntakePaused(paused, ctx.from.id);
+  await ctx.reply(paused
+    ? '⏸ تم إيقاف استقبال الطلبات مؤقتاً. ستُحفظ الرسائل دون رد حتى الاستئناف.'
+    : '▶ تم استئناف استقبال الطلبات.', mainMenu());
+}
+
 async function showAudit(ctx) {
   const rows = db.getRecentAudit(20);
   if (!rows.length) return ctx.reply('لا يوجد سجل تدقيق بعد.', mainMenu());
-  await ctx.reply(`📝 سجل التدقيق\n\n${rows.map((row) => `• ${row.created_at} — ${row.action} — ${row.details}`).join('\n')}`.slice(0, 4000), mainMenu());
+  await ctx.reply(`📝 سجل التدقيق\n\n${rows.map((row) => `• ${row.created_at} — ${row.action} — ${row.details}${row.previous_value != null || row.new_value != null ? ` (${row.previous_value ?? '—'} ← ${row.new_value ?? '—'})` : ''}`).join('\n')}`.slice(0, 4000), mainMenu());
 }
 
 async function showLogs(ctx) {

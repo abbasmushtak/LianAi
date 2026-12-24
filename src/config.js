@@ -57,6 +57,8 @@ const config = {
   // 100/user/day on 2026-12-24 (value lives in .env), monthly unset for now.
   geminiMaxPerUserDay: parsePositiveInt(process.env.GEMINI_MAX_REQUESTS_PER_USER_DAY, 0),
   geminiMaxPerMonth: parsePositiveInt(process.env.GEMINI_MAX_REQUESTS_PER_MONTH, 0),
+  // Optional daily token budget (spec 3.16). Zero = not configured.
+  geminiMaxTokensPerDay: parsePositiveInt(process.env.GEMINI_MAX_TOKENS_PER_DAY, 0),
   // Phase 2 image tool is opt-in. A zero byte limit means not configured;
   // D-12 approved initial limits 2026-12-24 (values live in .env).
   toolImageEnabled: String(process.env.TOOL_IMAGE_ENABLED || 'false').toLowerCase() === 'true',
@@ -65,6 +67,11 @@ const config = {
   // A zero limit disables uploaded-video analysis while leaving link metadata available.
   // D-12 approved an initial 25MB limit 2026-12-24 (value lives in .env).
   toolVideoMaxBytes: parsePositiveInt(process.env.TOOL_VIDEO_MAX_BYTES, 0),
+  // D-10 superseded by owner 2026-12-24: audio runs through Gemini
+  // multimodal (no external STT provider). Disabled by default; a zero byte
+  // limit means not configured and the tool refuses to run.
+  toolAudioEnabled: String(process.env.TOOL_AUDIO_ENABLED || 'false').toLowerCase() === 'true',
+  toolAudioMaxBytes: parsePositiveInt(process.env.TOOL_AUDIO_MAX_BYTES, 0),
   toolProfileEnabled: String(process.env.TOOL_PROFILE_ENABLED || 'false').toLowerCase() === 'true',
   toolProfileMaxBytes: parsePositiveInt(process.env.TOOL_PROFILE_MAX_BYTES, 100000),
   toolConversationAnalysisEnabled: String(process.env.TOOL_CONVERSATION_ANALYSIS_ENABLED || 'false').toLowerCase() === 'true',
@@ -108,6 +115,7 @@ function validate() {
   if (config.geminiApiKeys.length === 0) warnings.push('GEMINI_API_KEYS غير مضبوطة — الردود الذكية لن تعمل');
   if (config.toolImageEnabled && config.geminiApiKeys.length === 0) warnings.push('أداة الصور مفعلة لكن GEMINI_API_KEYS غير مضبوطة');
   if (config.toolImageEnabled && !config.toolImageMaxBytes) warnings.push('أداة الصور مفعلة لكن TOOL_IMAGE_MAX_BYTES غير مضبوط');
+  if (config.toolAudioEnabled && !config.toolAudioMaxBytes) warnings.push('أداة الصوت مفعلة لكن TOOL_AUDIO_MAX_BYTES غير مضبوط');
   if (config.toolVideoEnabled && !config.toolVideoMaxBytes) warnings.push('أداة الفيديو مفعلة: روابط oEmbed فقط لأن TOOL_VIDEO_MAX_BYTES غير مضبوط');
   if (config.toolVideoEnabled && !config.geminiApiKeys.length) warnings.push('تحليل الفيديو المرفوع يحتاج GEMINI_API_KEYS ونموذج multimodal');
   if ((config.toolResearchEnabled || config.toolTrendsEnabled) && !config.researchAdapter && !config.researchApiUrl) warnings.push('أدوات Research مفعلة لكن RESEARCH_ADAPTER أو RESEARCH_API_URL غير مضبوط');

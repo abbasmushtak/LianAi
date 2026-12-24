@@ -49,7 +49,8 @@ test('Phase 2 video links and uploaded video workflow', async (t) => {
     assert.equal(tool.implemented, true);
     assert.equal(tool.enabled, false);
     assert.deepEqual(tool.capabilities, ['link_metadata', 'video_understanding']);
-    assert.equal(tools.getTool('audio').implemented, false);
+    assert.equal(tools.getTool('audio').implemented, true);
+    assert.equal(tools.getTool('audio').enabled, false);
   });
 
   await t.test('detects supported platforms and applies Instagram/TikTok priority', () => {

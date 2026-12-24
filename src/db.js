@@ -436,6 +436,8 @@ function ensureCoreColumns() {
       ['provider', "TEXT NOT NULL DEFAULT 'gemini'"], ['model', 'TEXT'], ['key_index', 'INTEGER'],
       ['key_hash', 'TEXT'], ['user_id', 'INTEGER'], ['success', 'INTEGER NOT NULL DEFAULT 1'],
       ['error', 'TEXT'], ['created_at', "TEXT"],
+      ['prompt_tokens', 'INTEGER NOT NULL DEFAULT 0'], ['completion_tokens', 'INTEGER NOT NULL DEFAULT 0'],
+      ['total_tokens', 'INTEGER NOT NULL DEFAULT 0'],
     ],
     tool_usage: [
       ['actor_id', 'INTEGER'], ['status', "TEXT NOT NULL DEFAULT ''"],
@@ -455,7 +457,8 @@ function ensureCoreColumns() {
       ['created_at', "TEXT"],
     ],
     admin_audit: [
-      ['details', "TEXT DEFAULT ''"], ['success', 'INTEGER NOT NULL DEFAULT 1'],
+      ['details', "TEXT DEFAULT ''"], ['previous_value', 'TEXT'], ['new_value', 'TEXT'],
+      ['success', 'INTEGER NOT NULL DEFAULT 1'],
       ['created_at', "TEXT"],
     ],
     media_metadata: [
@@ -1118,6 +1121,44 @@ function reassessRelationship(userId) {
   return { userId, current: relationship, suggestedFamiliarity: score, events, categoryChanged: false };
 }
 
+const AUTO_RELATIONSHIP_CATEGORIES = new Set([
+  'Stranger', 'New Contact', 'Familiar Person', 'Friendly Contact', 'Close Friend',
+]);
+
+function categoryForFamiliarity(score) {
+  if (score >= 7) return 'Close Friend';
+  if (score >= 5) return 'Friendly Contact';
+  if (score >= 3) return 'Familiar Person';
+  if (score >= 1) return 'New Contact';
+  return 'Stranger';
+}
+
+// Applies the reassessment suggestion conservatively: familiarity follows the
+// interaction-based score, and the category only auto-progresses within the
+// ordinary progression. Manual-only categories (Special Context,
+// Uncomfortable Interaction, Restricted Contact) are never changed here.
+function applyRelationshipReassessment(userId) {
+  initDb();
+  const result = reassessRelationship(userId);
+  if (!result) return null;
+  const current = result.current;
+  const score = result.suggestedFamiliarity;
+  const suggestedCategory = categoryForFamiliarity(score);
+  const fields = { familiarity: score };
+  if (AUTO_RELATIONSHIP_CATEGORIES.has(current.category) && suggestedCategory !== current.category) {
+    fields.category = suggestedCategory;
+  }
+  const applied = fields.category !== undefined || score !== (current.familiarity || 0);
+  if (applied) updateRelationship(userId, fields, null);
+  return {
+    ...result,
+    applied,
+    categoryChanged: fields.category !== undefined,
+    suggestedCategory,
+    familiarity: score,
+  };
+}
+
 // ---------- Topics and interaction events ----------
 function upsertTopic(userId, topic) {
   initDb();
@@ -1486,10 +1527,24 @@ function updateImportBatch(batchId, fields = {}) {
 }
 
 // ---------- Usage, audit, settings and statistics ----------
-function logApiUsage({ model, keyIndex, success, error, keyHash = null, userId = null, provider = 'gemini' }) {
+function safeTokenCount(value) {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? Math.floor(number) : 0;
+}
+
+function logApiUsage({ model, keyIndex, success, error, keyHash = null, userId = null, provider = 'gemini', promptTokens = 0, completionTokens = 0, totalTokens = 0 }) {
   initDb();
-  db.prepare('INSERT INTO api_usage (provider, model, key_index, key_hash, user_id, success, error) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .run(provider, model || null, keyIndex ?? null, keyHash, userId, success ? 1 : 0, error ? String(error).slice(0, 500) : null);
+  const prompt = safeTokenCount(promptTokens);
+  const completion = safeTokenCount(completionTokens);
+  const total = safeTokenCount(totalTokens) || (prompt + completion);
+  db.prepare('INSERT INTO api_usage (provider, model, key_index, key_hash, user_id, success, error, prompt_tokens, completion_tokens, total_tokens) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(provider, model || null, keyIndex ?? null, keyHash, userId, success ? 1 : 0, error ? String(error).slice(0, 500) : null, prompt, completion, total);
+}
+
+function countApiUsageTokensToday(userId = null) {
+  initDb();
+  if (userId != null) return db.prepare("SELECT COALESCE(SUM(total_tokens), 0) AS t FROM api_usage WHERE user_id = ? AND date(created_at) = date('now')").get(userId).t;
+  return db.prepare("SELECT COALESCE(SUM(total_tokens), 0) AS t FROM api_usage WHERE date(created_at) = date('now')").get().t;
 }
 
 function countApiUsageToday(userId = null) {
@@ -1510,11 +1565,37 @@ function countApiUsageMonth(userId = null) {
   return db.prepare("SELECT COUNT(*) AS c FROM api_usage WHERE strftime('%Y-%m', created_at) = strftime('%Y-%m', 'now')").get().c;
 }
 
-function audit(adminId, action, details = '', success = true) {
+function audit(adminId, action, details = '', success = true, extra = {}) {
   initDb();
+  const redact = (value) => (value == null ? null : require('./security').redactSensitive(String(value)).slice(0, 500));
   const safeDetails = require('./security').redactSensitive(String(details || '')).slice(0, 1000);
-  return db.prepare('INSERT INTO admin_audit (admin_id, action, details, success) VALUES (?, ?, ?, ?)')
-    .run(adminId == null ? 0 : Number(adminId), String(action).slice(0, 100), safeDetails, success ? 1 : 0).lastInsertRowid;
+  return db.prepare('INSERT INTO admin_audit (admin_id, action, details, success, previous_value, new_value) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(adminId == null ? 0 : Number(adminId), String(action).slice(0, 100), safeDetails, success ? 1 : 0,
+      redact(extra.previousValue), redact(extra.newValue)).lastInsertRowid;
+}
+
+function isIntakePaused() {
+  initDb();
+  return getSetting('system.intake_paused', 'false') === 'true';
+}
+
+function setIntakePaused(paused, adminId = null) {
+  initDb();
+  const previous = isIntakePaused();
+  const next = Boolean(paused);
+  setSetting('system.intake_paused', next ? 'true' : 'false');
+  if (adminId != null) {
+    audit(adminId, next ? 'system.intake_pause' : 'system.intake_resume',
+      `intake_paused=${next}`, true, { previousValue: String(previous), newValue: String(next) });
+  }
+  return next;
+}
+
+function getUserMessages(userId, limit = 200) {
+  initDb();
+  return db.prepare("SELECT * FROM messages WHERE user_id = ? AND role = 'user' ORDER BY id DESC LIMIT ?")
+    .all(userId, safeLimit(limit, 200, 5000))
+    .map((row) => ({ ...row, text: decryptValue(row.text) }));
 }
 
 function getRecentAudit(limit = 20) {
@@ -1618,7 +1699,7 @@ module.exports = {
   saveMemory, getMemories, getActiveMemories, getMemoryById, searchMemories, updateMemory, deleteMemory,
   clearUserMemories, addMemorySource, getMemorySources, createMemoryReview, reviewMemory, setMemoryConsent, getMemoryReviews,
   listRelationshipCategories, saveRelationshipCategory, getRelationshipCategory, deleteRelationshipCategory,
-  ensureRelationship, getRelationship, updateRelationship, reassessRelationship,
+  ensureRelationship, getRelationship, updateRelationship, reassessRelationship, applyRelationshipReassessment, categoryForFamiliarity,
   upsertTopic, getOpenTopics, getTopics, closeTopic, recordInteractionEvent, getInteractionEvents,
   ensureInitiativePreferences, getInitiativePreferences, updateInitiativePreferences,
   countProactiveToday, recordProactiveMessage, getScheduledTasks, createScheduledTask, updateScheduledTask,
@@ -1628,7 +1709,7 @@ module.exports = {
   savePromptVersion, getPromptVersions, setActivePromptVersion, getActivePromptVersion,
   saveMediaMetadata, getMediaMetadata, deleteMediaMetadata,
   createImportBatch, getImportBatch, updateImportBatch,
-  logApiUsage, countApiUsageToday, countApiUsageLastMinute, countApiUsageMonth,
-  audit, getRecentAudit, getSetting, setSetting,
+  logApiUsage, countApiUsageToday, countApiUsageLastMinute, countApiUsageMonth, countApiUsageTokensToday,
+  audit, getRecentAudit, getSetting, setSetting, isIntakePaused, setIntakePaused, getUserMessages,
   logToolUsage, getToolUsage, getToolUsageStats, getStats, getDatabaseHealth, createBackup, restoreBackup, closeDb,
 };
