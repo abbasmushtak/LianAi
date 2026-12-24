@@ -127,6 +127,12 @@ test('core memory context relationships initiative import and security', async (
     assert.equal(sent.length, 1);
     assert.equal(scheduler.isQuietHour({ quiet_hours_start: '23:00', quiet_hours_end: '08:00', timezone: 'UTC' }, noon), false);
     assert.equal(scheduler.isQuietHour({ quiet_hours_start: '00:00', quiet_hours_end: '23:59', timezone: 'UTC' }, noon), true);
+    // D-13/D-14 (owner decision 2026-12-24): no quiet hours by default.
+    // Missing values and the empty 00:00–00:00 window are never quiet;
+    // an explicitly configured window is still honoured.
+    assert.equal(scheduler.isQuietHour({}, noon), false);
+    assert.equal(scheduler.isQuietHour({ quiet_hours_start: '00:00', quiet_hours_end: '00:00', timezone: 'UTC' }, new Date('2026-12-24T03:00:00.000Z')), false);
+    assert.equal(scheduler.isQuietHour({ quiet_hours_start: '23:00', quiet_hours_end: '08:00', timezone: 'UTC' }, new Date('2026-12-24T03:00:00.000Z')), true);
   });
 
   await t.test('old conversation import separates parties and keeps memory in review', () => {

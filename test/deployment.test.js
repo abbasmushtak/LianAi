@@ -54,6 +54,11 @@ createLegacyDatabase();
 
 const db = require('../src/db');
 const preflight = require('../scripts/preflight');
+const scheduler = require('../src/scheduler');
+const { config } = require('../src/config');
+const openaiCompatible = require('../src/openaiCompatibleProvider');
+const providerRouter = require('../src/providerRouter');
+const gemini = require('../src/gemini');
 
 test('deployment smoke: legacy migration and preflight', async (t) => {
   await t.test('opens a legacy database, adds new columns, and preserves rows', () => {
@@ -104,5 +109,117 @@ test('deployment smoke: legacy migration and preflight', async (t) => {
     const serialized = JSON.stringify(result);
     assert.equal(serialized.includes('fake-admin-token-for-preflight-test'), false);
     assert.equal(serialized.includes('fake-encryption-key-for-preflight-test'), false);
+  });
+
+  await t.test('owner-approved defaults: Arabic relationship labels and no default quiet hours', () => {
+    const categories = db.listRelationshipCategories();
+    assert.equal(categories.length, 8);
+    assert.equal(categories.every((c) => c.name_ar && c.name_ar.trim()), true);
+    assert.equal(categories.find((c) => c.key === 'Stranger').name_ar, 'غريب');
+    assert.equal(categories.find((c) => c.key === 'Close Friend').name_ar, 'صديق مقرب');
+
+    const legacyUser = db.getUserByTelegramId(7001);
+    const preferences = db.getInitiativePreferences(legacyUser.id);
+    assert.equal(preferences.quiet_hours_start, '00:00');
+    assert.equal(preferences.quiet_hours_end, '00:00');
+    assert.equal(scheduler.isQuietHour(preferences, new Date('2026-12-24T03:00:00.000Z')), false);
+  });
+
+  await t.test('fallback adapter translates text requests and never leaks keys', async () => {
+    assert.equal(typeof providerRouter.getProvider('openai_compatible'), 'function');
+    const calls = [];
+    const adapter = openaiCompatible.createAdapter({
+      baseUrl: 'https://provider.example/v1/',
+      model: 'test-model',
+      fetchImpl: async (url, opts) => {
+        calls.push({ url, opts });
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ choices: [{ message: { content: 'نص بديل' } }] }),
+        };
+      },
+    });
+    const result = await adapter({
+      apiKey: 'fallback-test-key',
+      contents: [
+        { role: 'user', parts: [{ text: 'سؤال أول' }] },
+        { role: 'model', parts: [{ text: 'جواب أول' }] },
+        { role: 'user', parts: [{ text: 'سؤال ثانٍ' }] },
+      ],
+      config: { systemInstruction: 'تعليمات النظام', temperature: 0.2 },
+    });
+    assert.equal(result.text, 'نص بديل');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, 'https://provider.example/v1/chat/completions');
+    assert.equal(calls[0].opts.headers.Authorization, 'Bearer fallback-test-key');
+    assert.deepEqual(JSON.parse(calls[0].opts.body), {
+      model: 'test-model',
+      messages: [
+        { role: 'system', content: 'تعليمات النظام' },
+        { role: 'user', content: 'سؤال أول' },
+        { role: 'assistant', content: 'جواب أول' },
+        { role: 'user', content: 'سؤال ثانٍ' },
+      ],
+      temperature: 0.2,
+    });
+
+    await assert.rejects(
+      adapter({
+        apiKey: 'fallback-test-key',
+        contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'image/png', data: 'AA==' } }] }],
+        config: {},
+      }),
+      (error) => error.code === 'UNSUPPORTED_MEDIA',
+    );
+
+    const rateLimited = openaiCompatible.createAdapter({
+      baseUrl: 'https://provider.example/v1',
+      model: 'test-model',
+      fetchImpl: async () => ({
+        ok: false,
+        status: 429,
+        text: async () => 'rate limited for fallback-test-key',
+      }),
+    });
+    await assert.rejects(
+      rateLimited({ apiKey: 'fallback-test-key', contents: [{ role: 'user', parts: [{ text: 'x' }] }], config: {} }),
+      (error) => error.status === 429 && !error.message.includes('fallback-test-key'),
+    );
+  });
+
+  await t.test('generation falls back when the primary provider has no keys', async () => {
+    const original = {
+      aiProvider: config.aiProvider,
+      geminiApiKeys: config.geminiApiKeys,
+      aiFallbackProvider: config.aiFallbackProvider,
+      aiFallbackApiKeys: config.aiFallbackApiKeys,
+      aiFallbackModel: config.aiFallbackModel,
+      aiFallbackBaseUrl: config.aiFallbackBaseUrl,
+    };
+    const originalFetch = globalThis.fetch;
+    let seenUrl = null;
+    config.aiProvider = 'gemini';
+    config.geminiApiKeys = [];
+    config.aiFallbackProvider = 'openai_compatible';
+    config.aiFallbackApiKeys = ['fallback-integration-key'];
+    config.aiFallbackModel = 'integration-model';
+    config.aiFallbackBaseUrl = 'https://fallback.example/v1';
+    globalThis.fetch = async (url) => {
+      seenUrl = url;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ choices: [{ message: { content: 'رد بديل ناجح' } }] }),
+      };
+    };
+    try {
+      const text = await gemini.generate('تعليمات', 'مرحبا', []);
+      assert.equal(text, 'رد بديل ناجح');
+      assert.equal(seenUrl, 'https://fallback.example/v1/chat/completions');
+    } finally {
+      globalThis.fetch = originalFetch;
+      Object.assign(config, original);
+    }
   });
 });

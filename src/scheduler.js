@@ -30,12 +30,17 @@ function minutesFromTime(value, fallback) {
 }
 
 function isQuietHour(user = {}, now = new Date()) {
+  // Owner decision 2026-12-24 (D-13/D-14): no quiet hours by default.
+  // An empty window (start === end, the schema default 00:00–00:00) means
+  // initiative may be sent at any hour, still gated by explicit user
+  // consent and the daily limit. A user may set their own window.
+  // Invalid time/zone data still fails closed (treated as quiet).
   try {
     const zone = user.timezone || config.timezone;
     const parts = getZonedParts(now, zone);
     const current = parts.hour * 60 + parts.minute;
-    const start = minutesFromTime(user.quiet_hours_start, '23:00');
-    const end = minutesFromTime(user.quiet_hours_end, '08:00');
+    const start = minutesFromTime(user.quiet_hours_start, '00:00');
+    const end = minutesFromTime(user.quiet_hours_end, '00:00');
     if (start == null || end == null) return true;
     if (start <= end) return current >= start && current < end;
     return current >= start || current < end;

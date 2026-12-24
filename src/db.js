@@ -52,8 +52,8 @@ function migrate() {
       relationship TEXT NOT NULL DEFAULT 'Stranger',
       familiarity INTEGER NOT NULL DEFAULT 0,
       initiative_enabled INTEGER NOT NULL DEFAULT 1,
-      quiet_hours_start TEXT DEFAULT '23:00',
-      quiet_hours_end TEXT DEFAULT '08:00',
+      quiet_hours_start TEXT DEFAULT '00:00',
+      quiet_hours_end TEXT DEFAULT '00:00',
       admin_notes TEXT DEFAULT '',
       preferred_language TEXT,
       preferred_dialect TEXT,
@@ -197,8 +197,8 @@ function migrate() {
       enabled INTEGER NOT NULL DEFAULT 0,
       proactive_consent INTEGER NOT NULL DEFAULT 0,
       max_per_day INTEGER NOT NULL DEFAULT 1,
-      quiet_hours_start TEXT DEFAULT '23:00',
-      quiet_hours_end TEXT DEFAULT '08:00',
+      quiet_hours_start TEXT DEFAULT '00:00',
+      quiet_hours_end TEXT DEFAULT '00:00',
       timezone TEXT DEFAULT 'Asia/Baghdad',
       allowed_days_json TEXT DEFAULT '[0,1,2,3,4,5,6]',
       allowed_days TEXT,
@@ -353,7 +353,7 @@ function ensureCoreColumns() {
       ['status', "TEXT NOT NULL DEFAULT 'PENDING'"], ['first_seen', 'TEXT'], ['last_seen', 'TEXT'],
       ['total_messages', 'INTEGER NOT NULL DEFAULT 0'], ['relationship', "TEXT NOT NULL DEFAULT 'Stranger'"],
       ['familiarity', 'INTEGER NOT NULL DEFAULT 0'], ['initiative_enabled', 'INTEGER NOT NULL DEFAULT 1'],
-      ['quiet_hours_start', "TEXT DEFAULT '23:00'"], ['quiet_hours_end', "TEXT DEFAULT '08:00'"],
+      ['quiet_hours_start', "TEXT DEFAULT '00:00'"], ['quiet_hours_end', "TEXT DEFAULT '00:00'"],
       ['admin_notes', "TEXT DEFAULT ''"],
       ['preferred_language', 'TEXT'], ['preferred_dialect', 'TEXT'], ['message_length_preference', 'TEXT'],
       ['humor_preference', 'TEXT'], ['preferred_communication_times', 'TEXT'], ['timezone', "TEXT DEFAULT 'Asia/Baghdad'"],
@@ -414,8 +414,8 @@ function ensureCoreColumns() {
     ],
     initiative_preferences: [
       ['enabled', 'INTEGER NOT NULL DEFAULT 0'], ['proactive_consent', 'INTEGER NOT NULL DEFAULT 0'],
-      ['max_per_day', 'INTEGER NOT NULL DEFAULT 1'], ['quiet_hours_start', "TEXT DEFAULT '23:00'"],
-      ['quiet_hours_end', "TEXT DEFAULT '08:00'"], ['timezone', "TEXT DEFAULT 'Asia/Baghdad'"],
+      ['max_per_day', 'INTEGER NOT NULL DEFAULT 1'], ['quiet_hours_start', "TEXT DEFAULT '00:00'"],
+      ['quiet_hours_end', "TEXT DEFAULT '00:00'"], ['timezone', "TEXT DEFAULT 'Asia/Baghdad'"],
       ['allowed_days_json', 'TEXT'], ['preferred_topics_json', 'TEXT'], ['level', "TEXT DEFAULT 'medium'"],
       ['allowed_days', 'TEXT'], ['preferred_topics', 'TEXT'], ['updated_at', 'TEXT'],
     ],
@@ -476,17 +476,32 @@ function ensureCoreColumns() {
 }
 
 function seedRelationshipCategories() {
-  // Provisional labels only. D-01 remains open until the owner approves names.
+  // D-01 approved 2026-12-24: keys stay English (technical identifiers),
+  // Arabic display names are seeded into name_ar. Rules remain preliminary
+  // and editable; only the labels were approved.
   const categories = [
-    'Stranger', 'New Contact', 'Familiar Person', 'Friendly Contact',
-    'Close Friend', 'Special Context', 'Uncomfortable Interaction', 'Restricted Contact',
+    ['Stranger', 'غريب'],
+    ['New Contact', 'جهة اتصال جديدة'],
+    ['Familiar Person', 'شخص مألوف'],
+    ['Friendly Contact', 'جهة اتصال ودودة'],
+    ['Close Friend', 'صديق مقرب'],
+    ['Special Context', 'سياق خاص'],
+    ['Uncomfortable Interaction', 'تفاعل غير مريح'],
+    ['Restricted Contact', 'جهة مقيدة'],
   ];
   const insert = db.prepare(`
     INSERT OR IGNORE INTO relationship_categories
-      (key, name, description, rules_json, is_preliminary)
-    VALUES (?, ?, ?, ?, 1)
+      (key, name, name_ar, description, rules_json, is_preliminary)
+    VALUES (?, ?, ?, ?, ?, 1)
   `);
-  for (const key of categories) insert.run(key, key, 'تصنيف أولي قابل للتعديل — D-01 ما زال مفتوحاً', JSON.stringify({ preliminary: true }));
+  const fillArabicName = db.prepare(`
+    UPDATE relationship_categories SET name_ar = ?
+    WHERE key = ? AND (name_ar IS NULL OR name_ar = '')
+  `);
+  for (const [key, nameAr] of categories) {
+    insert.run(key, key, nameAr, 'تصنيف قابل للتعديل — اعتمدت تسميته العربية 2026-12-24', JSON.stringify({ preliminary: true }));
+    fillArabicName.run(nameAr, key);
+  }
 }
 
 function encryptValue(value) {
@@ -1164,7 +1179,7 @@ function ensureInitiativePreferences(userId) {
         (user_id, enabled, proactive_consent, max_per_day, quiet_hours_start, quiet_hours_end, timezone, allowed_days_json, preferred_topics_json, level)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(userId, user.initiative_enabled || 0, user.proactive_consent || 0, user.initiative_max_per_day || 1,
-      user.quiet_hours_start || '23:00', user.quiet_hours_end || '08:00', user.timezone || config.timezone,
+      user.quiet_hours_start || '00:00', user.quiet_hours_end || '00:00', user.timezone || config.timezone,
       user.allowed_days || '[0,1,2,3,4,5,6]', user.preferred_topics || '[]', user.initiative_level || 'medium');
     preferences = db.prepare('SELECT * FROM initiative_preferences WHERE user_id = ?').get(userId);
   }

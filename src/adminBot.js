@@ -346,7 +346,7 @@ async function deleteMemory(ctx) {
 
 async function showRelationships(ctx) {
   const categories = db.listRelationshipCategories();
-  await ctx.reply(`🔗 التصنيفات الأولية (D-01 مفتوح):\n${categories.map((category) => `• ${category.key} — ${category.name} — ${category.is_active ? 'نشط' : 'غير نشط'}`).join('\n')}`, mainMenu());
+  await ctx.reply(`🔗 تصنيفات العلاقات:\n${categories.map((category) => `• ${category.name_ar || category.name} (${category.key}) — ${category.is_active ? 'نشط' : 'غير نشط'}`).join('\n')}`, mainMenu());
 }
 
 async function showRelationship(ctx, telegramId) {
@@ -574,7 +574,7 @@ async function showSystem(ctx) {
 
 async function showSecurity(ctx) {
   const health = db.getDatabaseHealth();
-  await ctx.reply(`🔐 الأمان والخصوصية\nقاعدة البيانات: ${health.ok ? 'سليمة' : 'غير سليمة'}\nتشفير الحقول: ${config.dataEncryptionKey ? 'مفعّل' : 'غير مفعّل'}\nالاحتفاظ بالرسائل: ${config.messageRetentionDays || 'غير محدد (D-05)'}\nالاحتفاظ بالوسائط: ${config.mediaRetentionDays || 'غير محدد (D-15)'}\nسياسة الذاكرة: ${config.memoryConsentPolicy} (D-04 مفتوح)`, mainMenu());
+  await ctx.reply(`🔐 الأمان والخصوصية\nقاعدة البيانات: ${health.ok ? 'سليمة' : 'غير سليمة'}\nتشفير الحقول: ${config.dataEncryptionKey ? 'مفعّل' : 'غير مفعّل'}\nالاحتفاظ بالرسائل: ${config.messageRetentionDays || 'غير مضبوط في البيئة'}\nالاحتفاظ بالوسائط: ${config.mediaRetentionDays || 'غير مضبوط في البيئة'}\nسياسة الذاكرة: ${config.memoryConsentPolicy} (D-04 معتمد: review)`, mainMenu());
 }
 
 async function exportUser(ctx) {

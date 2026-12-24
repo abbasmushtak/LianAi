@@ -43,20 +43,27 @@ const config = {
   telegramSession: process.env.TELEGRAM_SESSION || '',
   aiProvider: process.env.AI_PROVIDER || 'gemini',
   aiFallbackProvider: process.env.AI_FALLBACK_PROVIDER || '',
+  // D-09 fallback (OpenAI-compatible). No endpoint/model/key is assumed:
+  // the owner configures all three; without a model the adapter fails
+  // closed with PROVIDER_NOT_CONFIGURED instead of guessing.
+  aiFallbackApiKeys: parseKeys(process.env.AI_FALLBACK_API_KEYS),
+  aiFallbackBaseUrl: String(process.env.AI_FALLBACK_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, ''),
+  aiFallbackModel: process.env.AI_FALLBACK_MODEL || '',
   geminiApiKeys: parseKeys(process.env.GEMINI_API_KEYS),
   geminiModel: process.env.GEMINI_MODEL || 'gemini-2.0-flash',
   geminiMaxPerMinute: parsePositiveInt(process.env.GEMINI_MAX_REQUESTS_PER_MINUTE, 20),
   geminiMaxPerDay: parsePositiveInt(process.env.GEMINI_MAX_REQUESTS_PER_DAY, 500),
-  // Optional per-user/month limits. Zero means not configured; D-07 remains open.
+  // Per-user/month limits. Zero means not configured; D-07 approved
+  // 100/user/day on 2026-12-24 (value lives in .env), monthly unset for now.
   geminiMaxPerUserDay: parsePositiveInt(process.env.GEMINI_MAX_REQUESTS_PER_USER_DAY, 0),
   geminiMaxPerMonth: parsePositiveInt(process.env.GEMINI_MAX_REQUESTS_PER_MONTH, 0),
   // Phase 2 image tool is opt-in. A zero byte limit means not configured;
-  // D-12 remains open, so the example value is only a deployment recommendation.
+  // D-12 approved initial limits 2026-12-24 (values live in .env).
   toolImageEnabled: String(process.env.TOOL_IMAGE_ENABLED || 'false').toLowerCase() === 'true',
   toolVideoEnabled: String(process.env.TOOL_VIDEO_ENABLED || 'false').toLowerCase() === 'true',
   toolImageMaxBytes: parsePositiveInt(process.env.TOOL_IMAGE_MAX_BYTES, 0),
   // A zero limit disables uploaded-video analysis while leaving link metadata available.
-  // D-12 remains open; the deployment must choose and approve the final limit.
+  // D-12 approved an initial 25MB limit 2026-12-24 (value lives in .env).
   toolVideoMaxBytes: parsePositiveInt(process.env.TOOL_VIDEO_MAX_BYTES, 0),
   toolProfileEnabled: String(process.env.TOOL_PROFILE_ENABLED || 'false').toLowerCase() === 'true',
   toolProfileMaxBytes: parsePositiveInt(process.env.TOOL_PROFILE_MAX_BYTES, 100000),
@@ -76,10 +83,11 @@ const config = {
   logToFile: String(process.env.LOG_TO_FILE || 'true').toLowerCase() !== 'false',
   requireApproval: String(process.env.REQUIRE_APPROVAL || 'true').toLowerCase() !== 'false',
   timezone: process.env.TIMEZONE || 'Asia/Baghdad',
-  // Core privacy settings. Zero means no automatic retention deletion; D-05/D-15 remain open.
+  // Core privacy settings. Zero means no automatic retention deletion;
+  // D-05/D-15 approved 180d/30d on 2026-12-24 (values live in .env).
   messageRetentionDays: parsePositiveInt(process.env.MESSAGE_RETENTION_DAYS, 0),
   mediaRetentionDays: parsePositiveInt(process.env.MEDIA_RETENTION_DAYS, 0),
-  // review is the safe default while D-04 is open; auto/manual are configurable explicitly.
+  // D-04 approved 'review' on 2026-12-24; auto/manual remain configurable explicitly.
   memoryConsentPolicy: process.env.MEMORY_CONSENT_POLICY || 'review',
   // Optional AES-256-GCM field encryption. No key means existing plaintext compatibility mode.
   dataEncryptionKey: process.env.DATA_ENCRYPTION_KEY || '',
@@ -104,6 +112,7 @@ function validate() {
   if (config.toolVideoEnabled && !config.geminiApiKeys.length) warnings.push('تحليل الفيديو المرفوع يحتاج GEMINI_API_KEYS ونموذج multimodal');
   if ((config.toolResearchEnabled || config.toolTrendsEnabled) && !config.researchAdapter && !config.researchApiUrl) warnings.push('أدوات Research مفعلة لكن RESEARCH_ADAPTER أو RESEARCH_API_URL غير مضبوط');
   if (config.researchApiUrl && config.researchAllowedHosts.length === 0) warnings.push('RESEARCH_API_URL يحتاج RESEARCH_ALLOWED_HOSTS صريحاً');
+  if (config.aiFallbackProvider && !config.aiFallbackModel) warnings.push('AI_FALLBACK_PROVIDER مضبوط لكن AI_FALLBACK_MODEL غير مضبوط — المزود البديل لن يعمل حتى يحدد المالك نموذجه');
   if (!config.dataEncryptionKey) warnings.push('DATA_ENCRYPTION_KEY غير مضبوط — الحقول والنسخ الاحتياطي غير مشفرة');
   if (!['review', 'auto', 'manual'].includes(config.memoryConsentPolicy)) warnings.push('MEMORY_CONSENT_POLICY غير صالح — سيتم استخدام review');
   return warnings;

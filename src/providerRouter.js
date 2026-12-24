@@ -20,6 +20,11 @@ function registerProvider(name, adapter) {
 }
 
 registerProvider('gemini', callGemini);
+// D-09 (approved 2026-12-24, fallback first): generic OpenAI-compatible
+// adapter. The owner selects the actual endpoint/model via env
+// (AI_FALLBACK_BASE_URL / AI_FALLBACK_MODEL / AI_FALLBACK_API_KEYS);
+// nothing is hardcoded beyond the protocol. Text generation only.
+registerProvider('openai_compatible', require('./openaiCompatibleProvider').createDefaultAdapter());
 
 function getProvider(name) {
   return providers.get(name) || null;
@@ -31,6 +36,7 @@ function listProviders() {
 
 function environmentKeys(provider) {
   if (provider === 'gemini') return config.geminiApiKeys || [];
+  if (provider === config.aiFallbackProvider) return config.aiFallbackApiKeys || [];
   const value = config[`${provider}ApiKeys`];
   return Array.isArray(value) ? value : [];
 }
