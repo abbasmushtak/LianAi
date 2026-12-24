@@ -1,0 +1,112 @@
+'use strict';
+/**
+ * PROJECT L — الإعدادات المركزية
+ * تقرأ من ملف .env عبر dotenv، مع قيم افتراضية آمنة.
+ * لا تحتوي على أسرار في الكود — كل الأسرار من البيئة فقط.
+ */
+const path = require('path');
+require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
+
+const rootDir = path.join(__dirname, '..');
+
+function parseIds(value) {
+  if (!value) return [];
+  return String(value)
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => Number(s))
+    .filter((n) => Number.isSafeInteger(n) && n > 0);
+}
+
+function parseKeys(value) {
+  if (!value) return [];
+  return String(value)
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function parsePositiveInt(value, fallback) {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? Math.floor(number) : fallback;
+}
+
+const configuredDatabasePath = process.env.DATABASE_PATH || path.join(rootDir, 'data', 'project-l.db');
+
+const config = {
+  adminBotToken: process.env.ADMIN_BOT_TOKEN || '',
+  adminIds: parseIds(process.env.ADMIN_IDS),
+  telegramApiId: parsePositiveInt(process.env.TELEGRAM_API_ID, 0),
+  telegramApiHash: process.env.TELEGRAM_API_HASH || '',
+  telegramPhone: process.env.TELEGRAM_PHONE || '',
+  telegramSession: process.env.TELEGRAM_SESSION || '',
+  aiProvider: process.env.AI_PROVIDER || 'gemini',
+  aiFallbackProvider: process.env.AI_FALLBACK_PROVIDER || '',
+  geminiApiKeys: parseKeys(process.env.GEMINI_API_KEYS),
+  geminiModel: process.env.GEMINI_MODEL || 'gemini-2.0-flash',
+  geminiMaxPerMinute: parsePositiveInt(process.env.GEMINI_MAX_REQUESTS_PER_MINUTE, 20),
+  geminiMaxPerDay: parsePositiveInt(process.env.GEMINI_MAX_REQUESTS_PER_DAY, 500),
+  // Optional per-user/month limits. Zero means not configured; D-07 remains open.
+  geminiMaxPerUserDay: parsePositiveInt(process.env.GEMINI_MAX_REQUESTS_PER_USER_DAY, 0),
+  geminiMaxPerMonth: parsePositiveInt(process.env.GEMINI_MAX_REQUESTS_PER_MONTH, 0),
+  // Phase 2 image tool is opt-in. A zero byte limit means not configured;
+  // D-12 remains open, so the example value is only a deployment recommendation.
+  toolImageEnabled: String(process.env.TOOL_IMAGE_ENABLED || 'false').toLowerCase() === 'true',
+  toolVideoEnabled: String(process.env.TOOL_VIDEO_ENABLED || 'false').toLowerCase() === 'true',
+  toolImageMaxBytes: parsePositiveInt(process.env.TOOL_IMAGE_MAX_BYTES, 0),
+  // A zero limit disables uploaded-video analysis while leaving link metadata available.
+  // D-12 remains open; the deployment must choose and approve the final limit.
+  toolVideoMaxBytes: parsePositiveInt(process.env.TOOL_VIDEO_MAX_BYTES, 0),
+  toolProfileEnabled: String(process.env.TOOL_PROFILE_ENABLED || 'false').toLowerCase() === 'true',
+  toolProfileMaxBytes: parsePositiveInt(process.env.TOOL_PROFILE_MAX_BYTES, 100000),
+  toolConversationAnalysisEnabled: String(process.env.TOOL_CONVERSATION_ANALYSIS_ENABLED || 'false').toLowerCase() === 'true',
+  toolConversationAnalysisMaxBytes: parsePositiveInt(process.env.TOOL_CONVERSATION_ANALYSIS_MAX_BYTES, 10485760),
+  toolResearchEnabled: String(process.env.TOOL_RESEARCH_ENABLED || 'false').toLowerCase() === 'true',
+  toolTrendsEnabled: String(process.env.TOOL_TRENDS_ENABLED || 'false').toLowerCase() === 'true',
+  researchAdapter: process.env.RESEARCH_ADAPTER || '',
+  researchApiUrl: process.env.RESEARCH_API_URL || '',
+  researchApiKey: process.env.RESEARCH_API_KEY || '',
+  researchAllowedHosts: String(process.env.RESEARCH_ALLOWED_HOSTS || '').split(',').map((host) => host.trim().toLowerCase()).filter(Boolean),
+  toolTimeoutMs: parsePositiveInt(process.env.TOOL_TIMEOUT_MS, 30000),
+  databasePath: path.isAbsolute(configuredDatabasePath)
+    ? configuredDatabasePath
+    : path.resolve(rootDir, configuredDatabasePath),
+  logLevel: (process.env.LOG_LEVEL || 'info').toLowerCase(),
+  logToFile: String(process.env.LOG_TO_FILE || 'true').toLowerCase() !== 'false',
+  requireApproval: String(process.env.REQUIRE_APPROVAL || 'true').toLowerCase() !== 'false',
+  timezone: process.env.TIMEZONE || 'Asia/Baghdad',
+  // Core privacy settings. Zero means no automatic retention deletion; D-05/D-15 remain open.
+  messageRetentionDays: parsePositiveInt(process.env.MESSAGE_RETENTION_DAYS, 0),
+  mediaRetentionDays: parsePositiveInt(process.env.MEDIA_RETENTION_DAYS, 0),
+  // review is the safe default while D-04 is open; auto/manual are configurable explicitly.
+  memoryConsentPolicy: process.env.MEMORY_CONSENT_POLICY || 'review',
+  // Optional AES-256-GCM field encryption. No key means existing plaintext compatibility mode.
+  dataEncryptionKey: process.env.DATA_ENCRYPTION_KEY || '',
+  maxReplyLength: parsePositiveInt(process.env.MAX_REPLY_LENGTH, 4000),
+  rootDir,
+  dataDir: path.join(rootDir, 'data'),
+  logsDir: path.join(rootDir, 'logs'),
+  backupsDir: path.join(rootDir, 'backups'),
+  importsDir: path.join(rootDir, 'imports'),
+  personalityPath: path.join(rootDir, 'personality_data', 'personality.json'),
+};
+
+function validate() {
+  const warnings = [];
+  if (!config.adminBotToken) warnings.push('ADMIN_BOT_TOKEN غير مضبوط — بوت الإدارة لن يعمل');
+  if (config.adminIds.length === 0) warnings.push('ADMIN_IDS غير مضبوط — لا أحد يستطيع استخدام بوت الإدارة');
+  if (!config.telegramApiId || !config.telegramApiHash) warnings.push('TELEGRAM_API_ID/HASH غير مضبوطة — حساب ليان لن يعمل');
+  if (config.geminiApiKeys.length === 0) warnings.push('GEMINI_API_KEYS غير مضبوطة — الردود الذكية لن تعمل');
+  if (config.toolImageEnabled && config.geminiApiKeys.length === 0) warnings.push('أداة الصور مفعلة لكن GEMINI_API_KEYS غير مضبوطة');
+  if (config.toolImageEnabled && !config.toolImageMaxBytes) warnings.push('أداة الصور مفعلة لكن TOOL_IMAGE_MAX_BYTES غير مضبوط');
+  if (config.toolVideoEnabled && !config.toolVideoMaxBytes) warnings.push('أداة الفيديو مفعلة: روابط oEmbed فقط لأن TOOL_VIDEO_MAX_BYTES غير مضبوط');
+  if (config.toolVideoEnabled && !config.geminiApiKeys.length) warnings.push('تحليل الفيديو المرفوع يحتاج GEMINI_API_KEYS ونموذج multimodal');
+  if ((config.toolResearchEnabled || config.toolTrendsEnabled) && !config.researchAdapter && !config.researchApiUrl) warnings.push('أدوات Research مفعلة لكن RESEARCH_ADAPTER أو RESEARCH_API_URL غير مضبوط');
+  if (config.researchApiUrl && config.researchAllowedHosts.length === 0) warnings.push('RESEARCH_API_URL يحتاج RESEARCH_ALLOWED_HOSTS صريحاً');
+  if (!config.dataEncryptionKey) warnings.push('DATA_ENCRYPTION_KEY غير مضبوط — الحقول والنسخ الاحتياطي غير مشفرة');
+  if (!['review', 'auto', 'manual'].includes(config.memoryConsentPolicy)) warnings.push('MEMORY_CONSENT_POLICY غير صالح — سيتم استخدام review');
+  return warnings;
+}
+
+module.exports = { config, validate };
