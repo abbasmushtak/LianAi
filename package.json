@@ -1,0 +1,25 @@
+{
+  "name": "project-l",
+  "version": "1.0.0",
+  "description": "PROJECT L — Layan digital personality (Telegram user account + admin bot + Gemini + memory)",
+  "main": "index.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node index.js",
+    "dev": "node --watch index.js",
+    "test": "node --test test/*.test.js",
+    "preflight": "node scripts/preflight.js",
+    "check": "node --check index.js && node --check src/config.js && node --check src/logger.js && node --check src/db.js && node --check src/security.js && node --check src/personality.js && node --check src/memory.js && node --check src/context.js && node --check src/conversationImporter.js && node --check src/gemini.js && node --check src/providerRouter.js && node --check src/conversation.js && node --check src/layan.js && node --check src/adminBot.js && node --check src/scheduler.js && node --check src/tools.js && node --check src/tools/image.js && node --check src/tools/video.js && node --check src/openaiCompatibleProvider.js && node --check src/tools/audio.js && node --check src/tools/profile.js && node --check src/tools/conversationAnalysis.js && node --check src/tools/research.js && node --check scripts/preflight.js && node --check test/phase2-tools.test.js && node --check test/gemini-multimodal.test.js && node --check test/video-tool.test.js && node --check test/personality.test.js && node --check test/core.test.js && node --check test/advanced-tools.test.js && node --check test/deployment.test.js && node --check test/completion.test.js"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "dependencies": {
+    "telegram": "^2.26.0",
+    "telegraf": "^4.16.3",
+    "dotenv": "^16.4.5",
+    "@google/genai": "^3.12.0"
+  },
+  "private": true,
+  "license": "ISC"
+}
