@@ -79,6 +79,22 @@ function normalizeReplyPunctuation(reply) {
   return text.replace(/\u0000P(\d+)\u0000/g, (match, index) => protectedTokens[Number(index)]);
 }
 
+/**
+ * LAYAN 3.1 — Arabic diacritics (tashkeel) stripper.
+ * Removes harakat/tanwin/shadda/sukun and Qur'anic marks; tatweel (ـ,
+ * letter elongation, not a vowel mark) and all other characters —
+ * including emoji and ZWJ sequences — are preserved untouched.
+ * Applied to outbound replies when diacriticsEnabled is false (default).
+ */
+const DIACRITIC_PATTERN = /[\u064B-\u065F\u0670\u06D6-\u06DC\u06DF-\u06E4\u06E7\u06E8\u06EA-\u06ED]/g;
+
+function stripDiacritics(text) {
+  const value = String(text == null ? '' : text);
+  if (!value) return value;
+  DIACRITIC_PATTERN.lastIndex = 0;
+  return value.replace(DIACRITIC_PATTERN, '');
+}
+
 function dataBlock(label, value) {
   return security.untrustedBlock(label, typeof value === 'string' ? value : JSON.stringify(value));
 }
@@ -193,6 +209,7 @@ module.exports = {
   updatePersonality,
   restorePersonalityVersion,
   normalizeReplyPunctuation,
+  stripDiacritics,
   buildSystemPrompt,
   localTimeDescription,
   daypartLabel,

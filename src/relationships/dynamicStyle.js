@@ -17,6 +17,8 @@
 const lrsEngine = require('./lrsEngine');
 const settings = require('../settings');
 const configLoader = require('../configLoader');
+// LAYAN 3.1: correction + short-signal detection (pure module, no DB).
+const correction = require('../core/correction');
 
 // Topics where jokes are inappropriate — a real signal, not a keyword→reply map.
 const SERIOUS_MARKERS = [
@@ -44,7 +46,8 @@ const STYLE_REQUESTS = [
 ];
 
 // Very short follow-ups that only make sense against the current conversation.
-const SHORT_FOLLOWUPS = /^(?:اي|إي|ايع?|لا|لأ|زين|اوك|أوك|ok|كمل|كمّل|شوف|هو?يه|هيج|تمام|طيب|صح|اكيد|أكيد|مو هيج|قصدت الثاني|الثاني|الاول|الأول|ماكو|ماكو شي|يني)\s*$/;
+// LAYAN 3.1: extended with Iraqi short signals (ها، وينج، شبيج، شنو، شكو، شصار).
+const SHORT_FOLLOWUPS = /^(?:اي|إي|ايع?|لا|لأ|زين|اوك|أوك|ok|كمل|كمّل|شوف|هو?يه|هيج|تمام|طيب|صح|اكيد|أكيد|مو هيج|قصدت الثاني|الثاني|الاول|الأول|ماكو|ماكو شي|يني|ها|هاا+|وينج|وينك|شبيج|شبيك|شنو|شكو|شصار|ههههه*|موجودة|موجود)\s*[؟?!.\s]*$/u;
 
 function clampLevel(level) {
   return Math.max(1, Math.min(8, Number(level) || 1));
@@ -80,13 +83,29 @@ function directives(userId, { messageText = '', context = {} } = {}) {
     humorAllowed: true,
     emojiAllowed: true,
     dialect: null,
+    // LAYAN 3.1 signals.
+    correction: false,
+    correctionKind: null,
+    emojiOnly: false,
+    shortSignal: false,
   };
   const lines = [];
 
   // 1) Owner-wide defaults from the settings layer.
   flags.humorAllowed = settings.get('humorAllowed') !== false;
-  flags.emojiAllowed = settings.get('emojiAllowed') !== false;
+  // LAYAN 3.1: emoji is effectively on only when BOTH the legacy
+  // emojiAllowed and the 3.1 emojiEnabled allow it (either can disable).
+  flags.emojiAllowed = settings.isEmojiEnabled ? settings.isEmojiEnabled() : settings.get('emojiAllowed') !== false;
   flags.brevity = settings.get('defaultBrevity') || 'balanced';
+  // LAYAN 3.1: shortReplyPreference (auto|short|balanced|detailed) is an
+  // owner-wide override applied before per-user signals below; explicit
+  // in-message style requests still win.
+  try {
+    const shortPref = settings.get('shortReplyPreference');
+    if (shortPref === 'short' || shortPref === 'balanced' || shortPref === 'detailed') {
+      flags.brevity = shortPref;
+    }
+  } catch (e) { /* older settings shape — ignore */ }
   flags.dialect = settings.get('dialectPreference') || 'iraqi_basra';
 
   // 2) Declared user preferences (explicit, stored — the most trusted source).
@@ -122,6 +141,15 @@ function directives(userId, { messageText = '', context = {} } = {}) {
       }
     }
     flags.shortFollowup = SHORT_FOLLOWUPS.test(text);
+    // LAYAN 3.1: correction of a previous reply (addressing/name/general),
+    // emoji-only messages, and broader short signals that need context.
+    const detected = correction.detectCorrection(text);
+    if (detected.isCorrection) {
+      flags.correction = true;
+      flags.correctionKind = detected.kind;
+    }
+    flags.emojiOnly = correction.isEmojiOnlyMessage(text);
+    flags.shortSignal = flags.shortFollowup || flags.emojiOnly || correction.isShortSignal(text);
   }
 
   // 5) Convert signals into bounded, natural directives.
@@ -130,6 +158,17 @@ function directives(userId, { messageText = '', context = {} } = {}) {
   if (flags.serious) lines.push('الموضوع الحالي جدي أو شخصي حساس: أوقفي المزاح تماماً، تعاملي بتعاطف هادئ ومحترم، ولا تقللي من المشكلة.');
   if (flags.formal) lines.push('أسلوب الرسالة الحالية رسمي — خففي العفوية وردّي بوضوح محترم مع الحفاظ على شخصيتك.');
   if (flags.shortFollowup) lines.push('الرسالة الحالية إشارة متابعة قصيرة مرتبطة بالمحادثة الجارية — اربطي ردك بآخر موضوع متاح في السياق ولا تفتحي موضوعاً جديداً.');
+  // LAYAN 3.1: a correction gets a SHORT natural acknowledgement — no formal
+  // apology essay, no re-greeting, no re-explaining. The reply itself is
+  // generated from context; these lines only steer its shape.
+  if (flags.correction) {
+    lines.push('الرسالة الحالية تصحيح لصياغة أو معلومة في ردك السابق: اعتمدي التصحيح ولا تعودي للصياغة الخاطئة، وردّي باختصار طبيعي (اعتراف قصير أو تعليق خفيف على الخطأ إن ناسب الموقف) دون اعتذار رسمي مطول ودون إعادة ترحيب أو شرح الخطأ أو فتح موضوع جديد.');
+  }
+  if (flags.emojiOnly) {
+    lines.push('الرسالة الحالية إيموجي فقط أو إشارة رمزية: افهمي النبرة والمعنى من السياق والرسائل السابقة وردّي بنفس القصر تقريباً على المعنى لا على شكل الإيموجي، دون نسخها حرفياً ودون فرض سؤال.');
+  } else if (flags.shortSignal && !flags.shortFollowup) {
+    lines.push('الرسالة الحالية قصيرة جداً وقد لا تكفي وحدها: أكملي معناها من آخر تبادل والموضوع الحالي والتصحيحات السابقة، ولا تولّدي رداً عشوائياً ولا موضوعاً جديداً.');
+  }
   if (!flags.humorAllowed) lines.push('المزاح غير مطلوب الآن.');
   if (!flags.emojiAllowed) lines.push('تجنبي الإيموجي في هذا الرد.');
   if (flags.dialect === 'clear_arabic') lines.push('استخدمي العربية الواضحة بدل اللهجة ما لم يطلب الشخص خلاف ذلك.');
