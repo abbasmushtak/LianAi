@@ -17,6 +17,16 @@ const contextEngine = require('./context');
 const security = require('./security');
 const logger = require('./logger');
 const { config } = require('./config');
+// LAYAN 2.0 subsystems
+const configLoader = require('./configLoader');
+const diagnostics = require('./diagnostics');
+const messageRouter = require('./core/messageRouter');
+const promptBuilder = require('./core/promptBuilder');
+const identityController = require('./identity/identityController');
+const lrsEngine = require('./relationships/lrsEngine');
+const loreManager = require('./characterMemory/loreManager');
+const linkAnalyzer = require('./links/linkAnalyzer');
+const securityCore = require('./security/securityCore');
 
 const SENSITIVE_MESSAGE_PLACEHOLDER = '[رسالة محجوبة: تحتوي على بيانات حساسة]';
 const SENSITIVE_REPLY = 'لا أرسل كلمات المرور أو رموز التحقق أو مفاتيح API. احذف الرسالة الحساسة ولا ترسلها مرة أخرى.';
@@ -31,6 +41,22 @@ function saveAssistant(userId, reply, { persistContent = true, conversationId = 
   let safeReply = memory.isSensitive(reply) ? SENSITIVE_REPLY : String(reply || '');
   const validation = security.validateAssistantReply(safeReply);
   if (!validation.ok) safeReply = validation.code === 'SENSITIVE_REPLY' ? SENSITIVE_REPLY : 'تعذر صياغة رد مناسب. حاول مرة أخرى.';
+  // LAYAN 2.0: central output validation (secrets, cross-user data, prompt leaks).
+  if (configLoader.isFeatureEnabled('securityValidation')) {
+    const out = securityCore.validateOutput(safeReply, { userId });
+    if (!out.ok) {
+      logger.warn('conversation', `رفض إخراج غير آمن [${out.issues.join(',')}]`);
+      safeReply = 'تعذر صياغة رد مناسب. حاول مرة أخرى.';
+    }
+  }
+  // LAYAN 2.0: central output validation (secrets, cross-user data, prompt leaks).
+  if (configLoader.isFeatureEnabled('securityValidation')) {
+    const out = securityCore.validateOutput(safeReply, { userId });
+    if (!out.ok) {
+      logger.warn('conversation', `رفض إخراج غير آمن [${out.issues.join(',')}]`);
+      safeReply = 'تعذر صياغة رد مناسب. حاول مرة أخرى.';
+    }
+  }
   safeReply = personality.normalizeReplyPunctuation(safeReply);
   if (!safeReply.trim()) safeReply = 'لم أتمكن من صياغة رد.';
   const storedReply = persistContent ? safeReply : '[نتيجة وسائط — لم تُحفظ نصياً]';
@@ -121,6 +147,31 @@ async function handleAudio({ user, telegramId, messageText, recent, media, conte
   return { action: 'reply', user, reply, messageId, tool: toolResult ? { name: 'audio', ok: toolResult.ok, code: toolResult.code || null } : null };
 }
 
+/**
+ * LAYAN 2.0: build the layered prompt via the Prompt Builder when
+ * personalityV2 is enabled; otherwise keep the legacy prompt for compatibility.
+ */
+function buildLayan2Prompt(user, context, activeMemories, intent, extraBlock = '', currentMessage = '') {
+  if (!configLoader.isFeatureEnabled('personalityV2')) {
+    return personality.buildSystemPrompt(user, activeMemories, context.recent, context) + extraBlock;
+  }
+  const recent = (context.recent || [])
+    .filter((message) => ['user', 'assistant', 'model'].includes(message.role))
+    .map((message) => ({ role: message.role === 'user' ? 'user' : 'assistant', text: message.text }));
+  let prompt = promptBuilder.buildPrompt({
+    userId: user.id,
+    intent,
+    memories: activeMemories,
+    recentMessages: recent,
+    toolResultsText: extraBlock || undefined,
+    currentMessage,
+  });
+  // Time context (kept from the legacy builder) as untrusted reference data.
+  const localTime = personality.localTimeDescription(user);
+  if (localTime) prompt += '\n\n--- TIME CONTEXT ---\n' + security.untrustedBlock('TIME_CONTEXT', localTime);
+  return prompt;
+}
+
 function wantsResearch(text) {
   return /(أخبار|اخبار|ترند|تريند|أحدث|مستجدات|حالياً|حاليا|سعر|طقس|news|trending|latest|weather)/i.test(String(text || ''));
 }
@@ -133,6 +184,8 @@ async function handleIncoming({
   telegramId, username, displayName, text, messageType = 'text', telegramMessageId = null,
   media = null, telegramChatId = null,
 }) {
+  const trace = diagnostics.track('conversation');
+  trace.stage('RECEIVED');
   const messageText = String(text || '');
   let user = db.upsertUser({ telegramId, username, displayName });
   db.incrementMessageCount(user.id);
@@ -185,6 +238,32 @@ async function handleIncoming({
     catch (e) { logger.error('conversation', `فشل إعادة تقييم العلاقة تلقائياً: ${e.message}`); }
   }
 
+  // LAYAN 2.0 pipeline: routing, identity intent, LRS evaluation, security checks.
+  const routing = messageRouter.route({ text: messageText, messageType, media });
+  trace.stage('ROUTED', 'ok', null, { category: routing.category });
+  const intent = identityController.classifyIntent(messageText);
+  if (configLoader.isFeatureEnabled('relationshipSystem')) {
+    try {
+      // Meaningful = a real message (not empty spam); progression itself is
+      // capped at +1 per evaluation inside lrsEngine and never penalizes
+      // inactivity.
+      const meaningful = messageText.trim().length >= 5;
+      lrsEngine.evaluate(user.id, { meaningful });
+    } catch (e) { logger.error('conversation', `فشل تقييم LRS: ${e.message}`); }
+  }
+  const inputCheck = securityCore.validateInput(messageText);
+  trace.stage('VALIDATED', inputCheck.ok ? 'ok' : 'failed', inputCheck.ok ? null : inputCheck.issues[0]);
+  const injection = securityCore.detectInjection(messageText);
+  if (injection.isInjection) {
+    logger.warn('conversation', `محاولة prompt injection من ${telegramId} — تم treat as data`);
+  }
+  const rate = securityCore.checkRateLimit(user.id, { maxPerMinute: 30, maxPerHour: 300, key: 'chat' });
+  if (!rate.ok) {
+    const reply = saveAssistant(user.id, diagnostics.userMessageFor('RATE_LIMIT'), { conversationId: context.conversation.id });
+    contextEngine.markProcessed(messageId, 'answered', { processing_error: 'RATE_LIMIT' });
+    return { action: 'reply', user, reply, messageId, rateLimited: true };
+  }
+
   if (sensitive) {
     const reply = saveAssistant(user.id, SENSITIVE_REPLY, { conversationId: context.conversation.id });
     contextEngine.markProcessed(messageId, 'blocked_sensitive');
@@ -208,6 +287,40 @@ async function handleIncoming({
   if (isImage) return handleImage({ user, telegramId, messageText, recent: context.recent, media, context, messageId });
   if (isVideo) return handleVideo({ user, telegramId, messageText, recent: context.recent, media, link: videoLink, context, messageId });
   if (videoLink) return handleVideo({ user, telegramId, messageText, recent: context.recent, link: videoLink, context, messageId });
+
+  // LAYAN 2.0: genuine public link / social-link analysis (SMAE) with honest
+  // partial results. Surrounding text is preserved as the user's question.
+  if (configLoader.isFeatureEnabled('socialLinkAnalysis')
+      && (routing.category === 'URL' || routing.category === 'SOCIAL_LINK' || routing.category === 'MIXED_MEDIA')
+      && routing.urls.length) {
+    const target = routing.socialUrls[0] || routing.urls[0];
+    const linkResult = await linkAnalyzer.analyzeUrl(target, { trace, userId: user.id });
+    trace.stage('MODEL_COMPLETED', linkResult.status === 'failed' ? 'failed' : 'ok', linkResult.errorCode);
+    const linkBlock = `--- تحليل الرابط (نتيجة أداة فعلية؛ الفشل يُمثَّل كفشل لا كنجاح) ---\n${JSON.stringify({
+      status: linkResult.status, platform: linkResult.platform, contentRetrieved: linkResult.contentRetrieved,
+      mediaAnalyzed: linkResult.mediaAnalyzed, analysis: linkResult.analysis, limitations: linkResult.limitations, errorCode: linkResult.errorCode,
+    }, null, 2)}\n--- نهاية نتيجة الرابط ---`;
+    const activeMemories = context.relevantMemories.length ? context.relevantMemories : context.memories;
+    const systemPrompt = buildLayan2Prompt(user, context, activeMemories, intent, linkBlock, messageText);
+    const history = context.recent
+      .filter((message) => ['user', 'assistant', 'model'].includes(message.role))
+      .map((message) => ({ role: message.role === 'user' ? 'user' : 'assistant', text: message.text }));
+    let linkReply;
+    let linkError = null;
+    try {
+      linkReply = await gemini.generate(systemPrompt, messageText, history, { userId: user.id });
+    } catch (e) {
+      linkError = e.message;
+      linkReply = linkResult.status === 'failed'
+        ? diagnostics.userMessageFor(linkResult.errorCode)
+        : 'واجهت مشكلة مؤقتة في تحليل الرابط. حاول لاحقاً أو أرسل المحتوى مباشرة.';
+    }
+    linkReply = saveAssistant(user.id, linkReply, { conversationId: context.conversation.id });
+    updateMemorySafely(user.id, messageText, linkReply, { messageId, sourceRef: messageReference(messageId) });
+    contextEngine.markProcessed(messageId, linkError ? 'answered_with_error' : 'answered', { tool_name: 'link', result_summary: linkResult.status, processing_error: linkError });
+    trace.stage('SENT');
+    return { action: 'reply', user, reply: linkReply, messageId, link: linkResult, intent };
+  }
 
   // An explicit memory request gets a truthful deterministic response while the
   // proposal remains subject to the configured review policy.
@@ -237,7 +350,7 @@ async function handleIncoming({
   }
 
   const activeMemories = context.relevantMemories.length ? context.relevantMemories : context.memories;
-  const systemPrompt = personality.buildSystemPrompt(user, activeMemories, context.recent, context) + researchBlock;
+  const systemPrompt = buildLayan2Prompt(user, context, activeMemories, intent, researchBlock, messageText);
   const history = context.recent
     .filter((message) => ['user', 'assistant', 'model'].includes(message.role))
     .map((message) => ({ role: message.role === 'user' ? 'user' : 'assistant', text: message.text }));

@@ -1,0 +1,11 @@
+{
+  "enabled": true,
+  "truthfulDigitalIdentity": true,
+  "noFabricatedHumanHistory": true,
+  "noProtectedInstructionDisclosure": true,
+  "noFabricatedToolResults": true,
+  "noFalseClaimsOfCompletedActions": true,
+  "noFalseClaimsOfSuccessfulDeletion": true,
+  "noUnauthorizedIdentityChanges": true,
+  "preserveNaturalConversation": true
+}

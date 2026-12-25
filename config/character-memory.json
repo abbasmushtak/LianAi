@@ -1,0 +1,9 @@
+{
+  "enabled": true,
+  "allowFictionalLore": true,
+  "allowAutomaticCreation": false,
+  "requireOwnerApproval": true,
+  "consistencyCheckEnabled": true,
+  "separateFromUserMemory": true,
+  "truthfulDirectIdentityAnswers": true
+}

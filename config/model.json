@@ -1,0 +1,21 @@
+{
+  "provider": "gemini",
+  "model": "gemini-2.0-flash",
+  "temperature": {
+    "text": 0.7,
+    "mediaAnalysis": 0.2
+  },
+  "limits": {
+    "maxRequestsPerMinute": 20,
+    "maxRequestsPerDay": 500,
+    "maxRequestsPerUserDay": 100,
+    "maxRequestsPerMonth": 0,
+    "maxTokensPerDay": 0
+  },
+  "multimodal": {
+    "images": true,
+    "videoInline": true,
+    "audioInline": true
+  },
+  "note": "Secrets (API keys) are never stored here; they come only from environment variables."
+}
