@@ -377,6 +377,17 @@ test('LAYAN 2.0 subsystems', async (t) => {
       gemini.generate = originalGenerate;
     }
   });
+
+  await t.test('layan.js wires timing modules with real require statements', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'layan.js'), 'utf8');
+    for (const mod of ["./timing/chatQueue", "./timing/typingManager", "./timing/responseTiming"]) {
+      assert.ok(src.includes(`require('${mod}')`), `layan.js يفتقر require ${mod}`);
+    }
+    assert.match(src, /chatQueue\.enqueue/);
+    assert.match(src, /typingManager\.startTyping/);
+    assert.match(src, /responseTiming\.remainingDelay/);
+    require('../src/layan');
+  });
 });
 
 test.after(() => {
