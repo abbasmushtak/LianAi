@@ -183,10 +183,15 @@ function registerMessageHandler(telegramClient) {
       logger.info('layan', `رسالة ${messageType} من ${telegramId} (${text.length} حروف نص)`);
 
       const chatId = getTelegramChatId(message);
+      // LAYAN 3.0: record the arrival BEFORE enqueueing so a running task can
+      // detect new input and stop sending stale reply parts.
+      chatQueue.noteIncoming(chatId, telegramId);
       // LAYAN 2.0: serialize per chat so responses never overlap, start the
       // typing indicator, measure processing time, then apply the remaining
       // configured delay before sending.
-      await chatQueue.enqueue(chatId, telegramId, async () => {
+      await chatQueue.enqueue(chatId, telegramId, async (abortToken) => {
+        const incomingSnapshot = chatQueue.incomingSnapshot(chatId, telegramId);
+        const newIncomingCheck = () => chatQueue.hasNewIncoming(chatId, telegramId, incomingSnapshot);
         const typing = typingManager.startTyping(
           typingManager.gramJsTypingAdapter(telegramClient, Api),
           chatId != null ? chatId : telegramId,
@@ -202,6 +207,27 @@ function registerMessageHandler(telegramClient) {
             telegramMessageId: message.id,
             telegramChatId: chatId,
             media,
+            abortToken,
+            newIncomingCheck,
+            // LAYAN 3.0: each reply part becomes a REAL separate Telegram
+            // message, sent in order. Parts already validated/persisted by
+            // the conversation engine before this callback runs.
+            sendPart: async (part, index) => {
+              // Delay once, before the FIRST part only (never twice; never
+              // between parts — that would feel artificial).
+              if (index === 0) {
+                const processingMs = Date.now() - startedAt;
+                const category = responseTiming.categoryFor(text, Boolean(media));
+                const remaining = responseTiming.remainingDelay(category, processingMs);
+                if (remaining > 0) await responseTiming.sleep(remaining);
+              } else if (index > 0) {
+                // A small natural pause between real messages.
+                await responseTiming.sleep(250);
+              }
+              const target = sender || telegramId;
+              await telegramClient.sendMessage(target, { message: part.text });
+              logger.info('layan', `أرسل جزء ${index + 1} إلى ${telegramId}`);
+            },
           });
 
           if (result.action === 'pending') {
@@ -213,7 +239,9 @@ function registerMessageHandler(telegramClient) {
             return; // لا رد قبل الموافقة
           }
           if (result.action === 'blocked' || result.action === 'paused') return;
-          if (result.action === 'reply' && result.reply) {
+          // Parts were already delivered live through sendPart. If no sendPart
+          // path executed (e.g. callers without hooks), send the joined reply.
+          if (result.action === 'reply' && !result.messages && result.reply) {
             const processingMs = Date.now() - startedAt;
             const category = responseTiming.categoryFor(text, Boolean(media));
             const remaining = responseTiming.remainingDelay(category, processingMs);

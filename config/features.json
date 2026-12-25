@@ -1,5 +1,6 @@
 {
   "personalityV2": true,
+  "unifiedPersonality": true,
   "identityController": true,
   "relationshipSystem": true,
   "characterLoreMemory": true,
@@ -11,5 +12,11 @@
   "socialLinkAnalysis": true,
   "accountAnalysis": false,
   "securityValidation": true,
-  "diagnostics": true
+  "diagnostics": true,
+  "multiMessage": true,
+  "responseContinuation": true,
+  "dynamicStyle": true,
+  "dynamicSettings": true,
+  "interactiveAdmin": true,
+  "mediaAnalysis": true
 }

@@ -45,6 +45,9 @@ async function main() {
   db.applyRetention();
   personality.loadPersonality();
   tools.initPhase2Tools();
+  // LAYAN 3.0: dynamic owner settings (admin panel overrides) apply to the
+  // running process right after startup defaults.
+  require('./src/settings').applyRuntime();
 
   // بوت الإدارة أولاً (يعمل حتى بدون حساب ليان)
   adminBot.startAdminBot();

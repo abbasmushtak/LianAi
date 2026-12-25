@@ -14,6 +14,8 @@ const security = require('./security');
 const scheduler = require('./scheduler');
 const importer = require('./conversationImporter');
 const memory = require('./memory');
+// LAYAN 3.0 — interactive admin panel
+const panel = require('./admin/panel');
 
 let bot = null;
 const pendingImports = new Map();
@@ -23,15 +25,14 @@ function isAdmin(ctx) {
   return Boolean(ctx && ctx.from && security.isAdmin(ctx.from.id));
 }
 
+/**
+ * LAYAN 3.0: the primary UI is the interactive panel opened by /start.
+ * Legacy command replies keep a single button that re-opens the panel so old
+ * flows stay navigable without duplicating the menu system.
+ */
 function mainMenu() {
   return Markup.inlineKeyboard([
-    [Markup.button.callback('📊 لوحة المعلومات', 'dash')],
-    [Markup.button.callback('👥 المستخدمون', 'users'), Markup.button.callback('⏳ الطلبات', 'pending')],
-    [Markup.button.callback('🧠 الذاكرة', 'memhelp'), Markup.button.callback('🔗 العلاقات', 'relationships')],
-    [Markup.button.callback('🎭 الشخصية', 'personality'), Markup.button.callback('💬 المحادثات', 'conversations')],
-    [Markup.button.callback('🤖 Gemini', 'gemini'), Markup.button.callback('🛠️ الأدوات', 'tools')],
-    [Markup.button.callback('⏰ المجدول', 'scheduler'), Markup.button.callback('🔐 الأمان', 'security')],
-    [Markup.button.callback('📝 التدقيق', 'audit'), Markup.button.callback('💾 النسخ', 'backups')],
+    [Markup.button.callback('🎛 فتح لوحة التحكم', 'p:home')],
   ]);
 }
 
@@ -87,16 +88,63 @@ function startAdminBot() {
   global.__notifyAdmins = notifyAdmins;
   bot.use(async (ctx, next) => {
     if (!isAdmin(ctx)) {
+      // For unauthorized users: a generic message only. Nothing about the
+      // admin UI, sections or capabilities is revealed.
       if (ctx.callbackQuery) await ctx.answerCbQuery('⛔ غير مصرح', { show_alert: true });
-      else await ctx.reply('⛔ هذا البوت للمشرفين فقط.');
+      else if (ctx.chat && ctx.chat.type === 'private') await ctx.reply('⛔ هذا البوت للمشرفين فقط.');
+      // Group/channel traffic from non-admins is silently ignored.
+      return;
+    }
+    // LAYAN 3.0: administrative input is accepted from private chats only.
+    if (config.adminPrivateOnly && ctx.chat && ctx.chat.type !== 'private'
+        && (ctx.callbackQuery || (ctx.message && String(ctx.message.text || '').startsWith('/')))) {
+      if (ctx.callbackQuery) await ctx.answerCbQuery('الإدارة من محادثة خاصة فقط', { show_alert: true });
+      else await ctx.reply('الإدارة متاحة من محادثة خاصة مع البوت فقط.');
       return;
     }
     await next();
   });
 
-  bot.start(async (ctx) => ctx.reply('مرحباً بك في مركز إدارة PROJECT L 🎛️', mainMenu()));
+  // LAYAN 3.0 — interactive panel callbacks first; legacy actions continue
+  // through the normal handler chain (backwards compatibility).
+  bot.on('callback_query', async (ctx, next) => {
+    const data = String(ctx.callbackQuery && ctx.callbackQuery.data || '');
+    if (!data.startsWith('p:')) return next();
+    try {
+      await panel.handleCallback(ctx, data);
+    } catch (e) {
+      logger.error('admin', `خطأ في لوحة الإدارة: ${e.message}`);
+      try { await ctx.answerCbQuery('صار خطأ — حاول مرة ثانية', { show_alert: true }); } catch (e2) { /* ignore */ }
+    }
+  });
+
+  // /start is the single entry point to the interactive admin panel.
+  bot.start(async (ctx) => {
+    if (config.enableInteractiveAdmin === false) {
+      return ctx.reply('مرحباً بك في مركز إدارة PROJECT L 🎛️', mainMenu());
+    }
+    try {
+      await panel.openPanel(ctx);
+    } catch (e) {
+      logger.error('admin', `تعذر فتح اللوحة: ${e.message}`);
+      await ctx.reply('مرحباً بك في مركز إدارة PROJECT L 🎛️', mainMenu());
+    }
+  });
+  bot.command('panel', async (ctx) => {
+    try { await panel.openPanel(ctx); } catch (e) { await ctx.reply('مرحباً بك في مركز إدارة PROJECT L 🎛️', mainMenu()); }
+  });
+  bot.command('cancel', async (ctx) => {
+    const hadSession = panel.getSession(ctx.from.id);
+    panel.clearSession(ctx.from.id);
+    await ctx.reply(hadSession ? 'تم إلغاء جلسة الإدخال.' : 'لا توجد جلسة إدخال نشطة.');
+  });
   bot.command('help', async (ctx) => ctx.reply(
-    'الأوامر الرئيسية:\n/dashboard\n/users [بحث]\n/pending\n/user <id>\n/approve <id>\n/reject <id>\n/block <id>\n/unblock <id>\n/pause <id>\n/memory <id>\n/reviews\n/relationship <id>\n/personality\n/conversations\n/tools\n/scheduler\n/security\n/audit\n/backups\n/testgemini\n/reanalyze <id>\n/categories\n/systempause\n/systemresume',
+    'الاستخدام الأساسي: أرسل /start لفتح لوحة التحكم التفاعلية — كل العمليات بالأزرار دون حفظ أوامر.\n\n'
+    + 'أوامر التوافق القديمة (لا تزال تعمل):\n'
+    + '/dashboard /users [بحث] /pending /user <id> /approve <id> /reject <id> /block <id> /unblock <id> /pause <id>\n'
+    + '/memory <id> /reviews /relationship <id> /personality /conversations /tools /scheduler /security /audit /backups\n'
+    + '/testgemini /reanalyze <id> /categories /systempause /systemresume\n\n'
+    + 'أثناء جلسة إدخال: أرسل القيمة المطلوبة، أو /cancel لإلغائها. الجلسات تنتهي تلقائياً بعد المهلة المحددة.',
     mainMenu()
   ));
   bot.command('dashboard', async (ctx) => showDashboard(ctx));
@@ -199,9 +247,19 @@ function startAdminBot() {
   });
   bot.action(/^relationship:(\d+)$/, async (ctx) => { await ctx.answerCbQuery(); await showRelationship(ctx, Number(ctx.match[1])); });
 
-  // A key is accepted only in this one-shot admin flow and is never logged or
-  // echoed. It is encrypted before metadata is persisted.
+  // LAYAN 3.0: panel input sessions take priority; the legacy one-shot key
+  // flow remains as a compatibility fallback. Key values are never logged or
+  // echoed and are encrypted before metadata is persisted.
   bot.on('text', async (ctx) => {
+    let handled = false;
+    try {
+      handled = await panel.handleTextInput(ctx);
+    } catch (e) {
+      logger.error('admin', `خطأ في جلسة إدخال اللوحة: ${e.message}`);
+      await ctx.reply('صار خطأ أثناء معالجة الإدخال — أعد المحاولة أو /cancel');
+      handled = true;
+    }
+    if (handled) return;
     const pending = pendingKeys.get(ctx.from.id);
     if (!pending) return;
     pendingKeys.delete(ctx.from.id);
@@ -223,6 +281,9 @@ function stopAdminBot() {
   }
   pendingImports.clear();
   pendingKeys.clear();
+  // LAYAN 3.0: admin input sessions are deliberately NOT restored after a
+  // restart — dropping them safely is the documented behavior.
+  panel.resetPanel();
   if (global.__notifyAdmins === notifyAdmins) delete global.__notifyAdmins;
 }
 

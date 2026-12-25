@@ -107,6 +107,37 @@ const config = {
   personalityPath: path.join(rootDir, 'personality_data', 'personality.json'),
 };
 
+// ============================================================
+// LAYAN 3.0 — سلوك المحادثة (رسائل متعددة، استكمال، توقيت، إدارة تفاعلية)
+// كلها قيم افتراضية آمنة ويمكن تعديلها لاحقاً من لوحة الإدارة
+// عبر طبقة الإعدادات الديناميكية (src/settings.js) دون لمس الملفات.
+// ============================================================
+const behaviorSection = {
+  // رسائل Telegram منفصلة حقيقية بدل رسالة واحدة طويلة.
+  enableMultiMessage: String(process.env.ENABLE_MULTI_MESSAGE || 'true').toLowerCase() === 'true',
+  maxResponseMessages: parsePositiveInt(process.env.MAX_RESPONSE_MESSAGES, 3),
+  // استكمال الرد المرتبط بنفس الطلب دون انتظار «كمل».
+  enableResponseContinuation: String(process.env.ENABLE_RESPONSE_CONTINUATION || 'true').toLowerCase() === 'true',
+  maxContinuationSteps: parsePositiveInt(process.env.MAX_CONTINUATION_STEPS, 2),
+  // مؤشر الكتابة والتوقيت الديناميكي.
+  enableTypingIndicator: String(process.env.ENABLE_TYPING_INDICATOR || 'true').toLowerCase() === 'true',
+  enableDynamicTiming: String(process.env.ENABLE_DYNAMIC_TIMING || 'true').toLowerCase() === 'true',
+  // أسلوب ديناميكي يتكيف مع الشخص والسياق (الميانة الديناميكية).
+  enableDynamicStyle: String(process.env.ENABLE_DYNAMIC_STYLE || 'true').toLowerCase() === 'true',
+  // لوحة الإدارة التفاعلية داخل Telegram.
+  enableInteractiveAdmin: String(process.env.ENABLE_INTERACTIVE_ADMIN || 'true').toLowerCase() === 'true',
+  // الإدارة من محادثة خاصة فقط (لا مجموعات) — توصية أمان.
+  adminPrivateOnly: String(process.env.ADMIN_PRIVATE_ONLY || 'true').toLowerCase() === 'true',
+  // مهلة جلسة الإدخال الإداري بالثواني.
+  adminSessionTimeoutSeconds: parsePositiveInt(process.env.ADMIN_SESSION_TIMEOUT_SECONDS, 300),
+  // طبقة الإعدادات الديناميكية القابلة للتعديل من اللوحة.
+  enableDynamicSettings: String(process.env.ENABLE_DYNAMIC_SETTINGS || 'true').toLowerCase() === 'true',
+  // فهم الصور والفيديو والملفات ضمن الغرض الفعلي للرسالة.
+  enableMediaAnalysis: String(process.env.ENABLE_MEDIA_ANALYSIS || 'true').toLowerCase() === 'true',
+};
+
+for (const [key, value] of Object.entries(behaviorSection)) config[key] = value;
+
 function validate() {
   const warnings = [];
   if (!config.adminBotToken) warnings.push('ADMIN_BOT_TOKEN غير مضبوط — بوت الإدارة لن يعمل');
@@ -122,6 +153,8 @@ function validate() {
   if (config.researchApiUrl && config.researchAllowedHosts.length === 0) warnings.push('RESEARCH_API_URL يحتاج RESEARCH_ALLOWED_HOSTS صريحاً');
   if (config.aiFallbackProvider && !config.aiFallbackModel) warnings.push('AI_FALLBACK_PROVIDER مضبوط لكن AI_FALLBACK_MODEL غير مضبوط — المزود البديل لن يعمل حتى يحدد المالك نموذجه');
   if (!config.dataEncryptionKey) warnings.push('DATA_ENCRYPTION_KEY غير مضبوط — الحقول والنسخ الاحتياطي غير مشفرة');
+  if (config.maxResponseMessages > 10) warnings.push('MAX_RESPONSE_MESSAGES أكبر من 10 — قد يعمل كإزعاج؛ الحد الأقصى المطبق 10');
+  if (config.maxContinuationSteps > 5) warnings.push('MAX_CONTINUATION_STEPS أكبر من 5 — الحد الأقصى المطبق 5');
   if (!['review', 'auto', 'manual'].includes(config.memoryConsentPolicy)) warnings.push('MEMORY_CONSENT_POLICY غير صالح — سيتم استخدام review');
   return warnings;
 }

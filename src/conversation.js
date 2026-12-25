@@ -27,6 +27,10 @@ const lrsEngine = require('./relationships/lrsEngine');
 const loreManager = require('./characterMemory/loreManager');
 const linkAnalyzer = require('./links/linkAnalyzer');
 const securityCore = require('./security/securityCore');
+// LAYAN 3.0 — multi-message replies and bounded continuation
+const multiMessage = require('./response/multiMessage');
+const continuation = require('./response/continuation');
+const settings = require('./settings');
 
 const SENSITIVE_MESSAGE_PLACEHOLDER = '[رسالة محجوبة: تحتوي على بيانات حساسة]';
 const SENSITIVE_REPLY = 'لا أرسل كلمات المرور أو رموز التحقق أو مفاتيح API. احذف الرسالة الحساسة ولا ترسلها مرة أخرى.';
@@ -37,19 +41,12 @@ const VIDEO_ERROR_REPLY = 'تعذر الوصول إلى بيانات الفيد�
 const AUDIO_DISABLED_REPLY = 'أداة تحليل الصوت معطلة حالياً. أرسل نصاً وسأرد بصورة طبيعية.';
 const AUDIO_ERROR_REPLY = 'تعذر فهم التسجيل الصوتي في هذه المرة. لا أستطيع ادعاء سماعه؛ حاول مرة أخرى أو اكتب النص.';
 
-function saveAssistant(userId, reply, { persistContent = true, conversationId = null } = {}) {
+function saveAssistant(userId, reply, { persistContent = true, conversationId = null, type = 'text' } = {}) {
   let safeReply = memory.isSensitive(reply) ? SENSITIVE_REPLY : String(reply || '');
   const validation = security.validateAssistantReply(safeReply);
   if (!validation.ok) safeReply = validation.code === 'SENSITIVE_REPLY' ? SENSITIVE_REPLY : 'تعذر صياغة رد مناسب. حاول مرة أخرى.';
-  // LAYAN 2.0: central output validation (secrets, cross-user data, prompt leaks).
-  if (configLoader.isFeatureEnabled('securityValidation')) {
-    const out = securityCore.validateOutput(safeReply, { userId });
-    if (!out.ok) {
-      logger.warn('conversation', `رفض إخراج غير آمن [${out.issues.join(',')}]`);
-      safeReply = 'تعذر صياغة رد مناسب. حاول مرة أخرى.';
-    }
-  }
-  // LAYAN 2.0: central output validation (secrets, cross-user data, prompt leaks).
+  // LAYAN 2.0/3.0: central output validation (secrets, cross-user data, prompt leaks).
+  // (كان يستدعى مرتين سابقاً — تكرار بلا أثر إيجابي.)
   if (configLoader.isFeatureEnabled('securityValidation')) {
     const out = securityCore.validateOutput(safeReply, { userId });
     if (!out.ok) {
@@ -60,7 +57,7 @@ function saveAssistant(userId, reply, { persistContent = true, conversationId = 
   safeReply = personality.normalizeReplyPunctuation(safeReply);
   if (!safeReply.trim()) safeReply = 'لم أتمكن من صياغة رد.';
   const storedReply = persistContent ? safeReply : '[نتيجة وسائط — لم تُحفظ نصياً]';
-  db.saveMessage(userId, 'assistant', storedReply, 'text', null, { processingStatus: 'answered', conversationId });
+  db.saveMessage(userId, 'assistant', storedReply, type, null, { processingStatus: 'answered', conversationId });
   return safeReply;
 }
 
@@ -109,7 +106,7 @@ async function handleVideo({ user, telegramId, messageText, recent, media = null
   else if (!tools.isToolEnabled('video')) reply = VIDEO_DISABLED_REPLY;
   else {
     contextEngine.markToolPending(messageId, 'video');
-    const contextText = recent.slice(-6).map((message) => `${message.role === 'user' ? 'المستخدم' : 'ليan'}: ${message.text}`).join('\n');
+    const contextText = recent.slice(-6).map((message) => `${message.role === 'user' ? 'المستخدم' : 'ليان'}: ${message.text}`).join('\n');
     const input = { ...(link ? { url: link } : {}), ...(media ? { video: media } : {}), prompt: messageText || undefined, contextText };
     const execution = await tools.executeTool('video', input, { roles: ['user'], telegramId, userId: user.id });
     toolResult = execution;
@@ -183,6 +180,8 @@ function messageReference(messageId) {
 async function handleIncoming({
   telegramId, username, displayName, text, messageType = 'text', telegramMessageId = null,
   media = null, telegramChatId = null,
+  // LAYAN 3.0: staged sending hooks supplied by the Telegram layer.
+  sendPart = null, abortToken = null, newIncomingCheck = null,
 }) {
   const trace = diagnostics.track('conversation');
   trace.stage('RECEIVED');
@@ -355,20 +354,95 @@ async function handleIncoming({
     .filter((message) => ['user', 'assistant', 'model'].includes(message.role))
     .map((message) => ({ role: message.role === 'user' ? 'user' : 'assistant', text: message.text }));
 
-  let reply;
+  // LAYAN 3.0 — genuine multi-message reply with bounded continuation.
+  // sendPart (when provided by the Telegram layer) sends each part as a
+  // separate real message the moment it is validated; between parts and
+  // between stages we re-check the conversation state and stop sending
+  // stale parts if the person already wrote something new.
+  const sendPartFn = typeof sendPart === 'function' ? sendPart : null;
+  const stopRequested = () => {
+    if (abortToken && abortToken.aborted) return true;
+    if (typeof newIncomingCheck === 'function' && newIncomingCheck()) return true;
+    return false;
+  };
+  const multiEnabled = configLoader.isFeatureEnabled('multiMessage')
+    && settings.get('multiMessageEnabled') !== false;
+
+  const sentParts = [];
   let processingError = null;
-  try {
-    reply = await gemini.generate(systemPrompt, messageText, history, { userId: user.id });
-  } catch (e) {
-    processingError = e.message;
-    logger.error('conversation', `فشل توليد الرد: ${e.message}`);
-    reply = 'عذراً، واجهت مشكلة مؤقتة. حاول مرة ثانية بعد قليل.';
+  let stage = 0;
+  let cancelled = false;
+  for (;;) {
+    let raw;
+    try {
+      const turnPrompt = stage === 0
+        ? systemPrompt
+        : `${systemPrompt}\n\n${continuation.continuationInstruction()}`;
+      const turnText = stage === 0
+        ? messageText
+        : `الطلب الأصلي: ${messageText}\nما أرسلته بالفعل في هذا الرد:\n${sentParts.map((part) => `- ${part.text}`).join('\n')}\nأكمل بحسب تعليمات CONTINUATION TASK.`;
+      raw = await gemini.generate(turnPrompt, turnText, history, { userId: user.id });
+    } catch (e) {
+      processingError = e.message;
+      logger.error('conversation', `فشل توليد الرد: ${e.message}`);
+      const code = e && e.code ? String(e.code) : 'TRANSIENT';
+      const fallback = diagnostics.userMessageFor(code === 'QUOTA_EXCEEDED' ? 'QUOTA_EXCEEDED' : 'TRANSIENT');
+      if (!sentParts.length) {
+        const safe = saveAssistant(user.id, fallback, { conversationId: context.conversation.id });
+        sentParts.push({ text: safe, type: 'answer' });
+        if (sendPartFn) { try { await sendPartFn(safe, sentParts.length - 1); } catch (sendError) { logger.warn('conversation', `فشل إرسال رد الخطأ: ${sendError.message}`); } }
+      }
+      break;
+    }
+
+    const parsed = multiMessage.parseModelReply(raw, {
+      allowMulti: multiEnabled,
+      maxMessages: Number(settings.get('maxResponseMessages')) || 3,
+      allowContinuation: true,
+    });
+    if (parsed.parseFailed) {
+      logger.warn('conversation', 'مخرجات النموذج لم تلتزم بصيغة JSON — أرسلت كرسالة واحدة');
+    }
+
+    let stoppedDuringParts = false;
+    for (const part of parsed.messages) {
+      if (stopRequested()) { stoppedDuringParts = true; cancelled = true; break; }
+      const safe = saveAssistant(user.id, part.text, { conversationId: context.conversation.id });
+      const safePart = { text: safe, type: part.type };
+      sentParts.push(safePart);
+      if (sendPartFn) {
+        try { await sendPartFn(safePart, sentParts.length - 1); }
+        catch (sendError) {
+          logger.error('conversation', `فشل إرسال جزء من الرد: ${sendError.message}`);
+          processingError = processingError || sendError.message;
+          break;
+        }
+      }
+    }
+
+    if (stoppedDuringParts) {
+      logger.info('conversation', 'وصلت رسالة جديدة أثناء إرسال الرد — تم إيقاف بقية الأجزاء لمراجعة السياق');
+      break;
+    }
+    if (processingError) break;
+
+    const wantsContinuation = parsed.continuation && stage < continuation.maxSteps();
+    if (!wantsContinuation) break;
+    if (stopRequested()) { cancelled = true; break; }
+    stage += 1;
+    logger.info('conversation', `استكمال مرحلة ${stage} لنفس الطلب (محدود بـ ${continuation.maxSteps()} خطوات)`);
   }
 
-  reply = saveAssistant(user.id, reply, { conversationId: context.conversation.id });
+  const reply = sentParts.map((part) => part.text).join('\n\n');
   updateMemorySafely(user.id, messageText, reply, { messageId, sourceRef: messageReference(messageId) });
-  contextEngine.markProcessed(messageId, processingError ? 'answered_with_error' : 'answered', { processing_error: processingError });
-  return { action: 'reply', user, reply, messageId, processingError };
+  contextEngine.markProcessed(messageId, processingError ? 'answered_with_error' : 'answered', {
+    processing_error: processingError,
+    message_parts: sentParts.length,
+    continuation_stages: stage,
+    cancelled_mid_reply: cancelled ? 1 : 0,
+  });
+  trace.stage('SENT');
+  return { action: 'reply', user, reply, messages: sentParts, messageId, processingError, continuationStages: stage, cancelledMidReply: cancelled, intent };
 }
 
 module.exports = {

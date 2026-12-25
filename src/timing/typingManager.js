@@ -8,11 +8,15 @@
  * Refreshes typing status during long operations and always cleans up.
  */
 const configLoader = require('../configLoader');
+const settings = require('../settings');
 const logger = require('../logger');
 
 function typingEnabled() {
   const b = configLoader.get('response-behavior') || {};
-  return configLoader.isFeatureEnabled('typingIndicator') && b.typingEnabled !== false;
+  if (configLoader.isFeatureEnabled('typingIndicator') === false) return false;
+  if (b.typingEnabled === false) return false;
+  // LAYAN 3.0: owner toggle from the admin panel.
+  return settings.get('typingEnabled') !== false;
 }
 
 /**
@@ -26,7 +30,9 @@ function startTyping(sendTyping, chatId) {
   }
   let active = true;
   let timer = null;
-  const refreshMs = Number((configLoader.get('response-behavior') || {}).typingRefreshMs) || 4000;
+  const refreshMs = Number(settings.get('typingRefreshMs'))
+    || Number((configLoader.get('response-behavior') || {}).typingRefreshMs)
+    || 4000;
 
   const tick = async () => {
     if (!active) return;

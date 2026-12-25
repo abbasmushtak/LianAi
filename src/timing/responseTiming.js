@@ -7,13 +7,17 @@
  * and never delays urgent/safety responses twice or as punishment.
  */
 const configLoader = require('../configLoader');
+const settings = require('../settings');
 
 function behavior() {
   return configLoader.get('response-behavior') || {};
 }
 
 function enabled() {
-  return configLoader.isFeatureEnabled('adaptiveResponseDelay') && behavior().enabled !== false;
+  if (configLoader.isFeatureEnabled('adaptiveResponseDelay') === false) return false;
+  if (behavior().enabled === false) return false;
+  // LAYAN 3.0: owner can disable dynamic timing from the admin panel.
+  return settings.get('dynamicTimingEnabled') !== false;
 }
 
 function clampDelay(ms, minMs, maxMs) {
@@ -46,12 +50,16 @@ function targetFor(category, processingMs = 0) {
 function remainingDelay(category, processingMs = 0) {
   if (!enabled()) return 0;
   const b = behavior();
-  const min = Number(b.minimumDelayMs) || 0;
-  const max = Number(b.maximumDelayMs) || 12000;
+  // LAYAN 3.0: dynamic min/max from the settings layer (admin-editable).
+  let min = Number(settings.get('timingMinMs'));
+  let max = Number(settings.get('timingMaxMs'));
+  if (!Number.isFinite(min) || min < 0) min = Number(b.minimumDelayMs) || 0;
+  if (!Number.isFinite(max) || max < min) max = Number(b.maximumDelayMs) || 12000;
   const target = targetFor(category, processingMs);
   const remaining = target - processingMs;
   if (remaining <= 0) return 0; // never delay beyond actual processing time
-  return clampDelay(remaining, 0, Math.max(0, max - Math.min(processingMs, max)));
+  const floor = Math.max(0, min - Math.min(processingMs, min));
+  return clampDelay(remaining + floor, 0, Math.max(0, max - Math.min(processingMs, max)));
 }
 
 function sleep(ms) {
