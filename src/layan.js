@@ -14,6 +14,10 @@ const { Api } = require('telegram/tl');
 const { config } = require('./config');
 const logger = require('./logger');
 const conversation = require('./conversation');
+// LAYAN 2.0: response timing, typing indicator, per-chat queue.
+const chatQueue = require('./timing/chatQueue');
+const typingManager = require('./timing/typingManager');
+const responseTiming = require('./timing/responseTiming');
 
 let client = null;
 let running = false;
