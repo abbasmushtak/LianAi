@@ -24,8 +24,13 @@ function maxSteps() {
 function enabled() {
   const configLoader = require('../configLoader');
   const settings = require('../settings');
+  // LAYAN 3.1: continuationEnabled (3.1 name) gates automatic continuation
+  // together with the legacy responseContinuationEnabled key.
+  let aliasOn = true;
+  try { aliasOn = settings.get('continuationEnabled') !== false; } catch (e) { aliasOn = true; }
   return configLoader.isFeatureEnabled('responseContinuation')
-    && settings.get('responseContinuationEnabled') !== false;
+    && settings.get('responseContinuationEnabled') !== false
+    && aliasOn;
 }
 
 /** Decide whether another continuation stage may run. */

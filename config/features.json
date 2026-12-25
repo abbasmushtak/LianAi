@@ -18,5 +18,6 @@
   "dynamicStyle": true,
   "dynamicSettings": true,
   "interactiveAdmin": true,
-  "mediaAnalysis": true
+  "mediaAnalysis": true,
+  "naturalConversation": true
 }

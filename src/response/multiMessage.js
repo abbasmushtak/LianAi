@@ -29,13 +29,26 @@ function extractJsonObject(raw) {
   return text.slice(start, end + 1);
 }
 
+/**
+ * Slice without splitting a UTF-16 surrogate pair (emoji/ZWJ sequences
+ * outside the BMP). LAYAN 3.1: a naive slice() could cut an emoji in half
+ * at the cap boundary and corrupt the character sent to Telegram.
+ */
+function safeSlice(text, maxChars) {
+  if (text.length <= maxChars) return text;
+  let end = maxChars;
+  const code = text.charCodeAt(end - 1);
+  if (code >= 0xD800 && code <= 0xDBFF) end -= 1; // lone high surrogate at cut
+  return text.slice(0, end);
+}
+
 function cleanPartText(value) {
   let text = String(value == null ? '' : value).trim();
   if (!text) return '';
   // A model may still leak separators between parts; strip only decorative
   // full-line separators, never intra-message content.
   text = text.replace(/^\s*-{3,}\s*$/gm, '').trim();
-  if (text.length > MAX_PART_CHARS) text = `${text.slice(0, MAX_PART_CHARS - 1)}…`;
+  if (text.length > MAX_PART_CHARS) text = `${safeSlice(text, MAX_PART_CHARS - 1)}…`;
   return text;
 }
 
@@ -62,10 +75,21 @@ function parseModelReply(raw, options = {}) {
         for (const part of parts.slice(0, maxMessages)) {
           const cleaned = cleanPartText(part && part.text);
           if (!cleaned) continue;
+          // LAYAN 3.1: never send the same part twice in one reply.
+          if (messages.length && messages[messages.length - 1].text === cleaned) continue;
           const type = ALLOWED_TYPES.includes(part && part.type) ? part.type : 'answer';
           messages.push({ text: cleaned, type });
         }
         if (messages.length) {
+          if (!allowMulti) {
+            // LAYAN 3.1 bugfix: allowMulti=false was previously ignored, so
+            // "single message" callers still received many parts. Flatten
+            // into ONE message (content preserved, never dropped).
+            const joined = messages.map((part) => part.text).join('\n');
+            result.messages = [{ text: cleanPartText(joined), type: messages[0].type }];
+            result.continuation = false;
+            return result;
+          }
           result.messages = messages;
           result.continuation = allowContinuation && parsed.continuation === true;
           return result;
@@ -93,4 +117,4 @@ function singleMessage(raw) {
   return parsed.messages.length ? parsed.messages : [{ text: cleanPartText(raw) || '…', type: 'answer' }];
 }
 
-module.exports = { parseModelReply, singleMessage, cleanPartText, stripCodeFence, extractJsonObject, ALLOWED_TYPES, MAX_PART_CHARS };
+module.exports = { parseModelReply, singleMessage, cleanPartText, safeSlice, stripCodeFence, extractJsonObject, ALLOWED_TYPES, MAX_PART_CHARS };

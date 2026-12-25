@@ -1,16 +1,36 @@
 {
   "enabled": true,
-  "minimumDelayMs": 1200,
+  "minimumDelayMs": 800,
   "maximumDelayMs": 12000,
   "includeProcessingTime": true,
   "typingEnabled": true,
   "typingRefreshMs": 4000,
   "randomizationEnabled": true,
   "targets": {
-    "simpleGreetingMs": [1000, 3000],
-    "shortQuestionMs": [2000, 4000],
-    "normalConversationMs": [3000, 6000],
-    "mediumExplanationMs": [4000, 8000],
+    "emojiOnlyMs": [
+      800,
+      2000
+    ],
+    "shortMessageMs": [
+      1500,
+      3000
+    ],
+    "simpleGreetingMs": [
+      1200,
+      2500
+    ],
+    "shortQuestionMs": [
+      1500,
+      3000
+    ],
+    "normalConversationMs": [
+      2000,
+      4000
+    ],
+    "mediumExplanationMs": [
+      3000,
+      6000
+    ],
     "complexAnalysisMs": "actualProcessingTime",
     "videoAnalysisMs": "actualProcessingTime"
   },
@@ -19,6 +39,12 @@
     "neverUseTimingAsPunishment": true,
     "neverApplyDelayTwice": true,
     "perChatQueue": true,
-    "preventOverlappingResponses": true
-  }
+    "preventOverlappingResponses": true,
+    "neverStackArtificialDelays": true,
+    "cancellableArtificialDelay": true
+  },
+  "betweenPartsMs": [
+    700,
+    1800
+  ]
 }

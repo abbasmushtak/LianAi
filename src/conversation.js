@@ -31,6 +31,9 @@ const securityCore = require('./security/securityCore');
 const multiMessage = require('./response/multiMessage');
 const continuation = require('./response/continuation');
 const settings = require('./settings');
+// LAYAN 3.1 — transient conversation state + per-stage timing metrics
+const conversationState = require('./core/conversationState');
+const responseMetrics = require('./core/responseMetrics');
 
 const SENSITIVE_MESSAGE_PLACEHOLDER = '[رسالة محجوبة: تحتوي على بيانات حساسة]';
 const SENSITIVE_REPLY = 'لا أرسل كلمات المرور أو رموز التحقق أو مفاتيح API. احذف الرسالة الحساسة ولا ترسلها مرة أخرى.';
@@ -55,6 +58,14 @@ function saveAssistant(userId, reply, { persistContent = true, conversationId = 
     }
   }
   safeReply = personality.normalizeReplyPunctuation(safeReply);
+  // LAYAN 3.1: no diacritics in outbound replies by default. Emoji, letters
+  // and ZWJ sequences are untouched by the stripper (verified in tests);
+  // setting diacriticsEnabled=true restores model vocalization if wanted.
+  try {
+    if (settings.get('diacriticsEnabled') === false) {
+      safeReply = personality.stripDiacritics(safeReply);
+    }
+  } catch (e) { /* settings unavailable — keep text as-is */ }
   if (!safeReply.trim()) safeReply = 'لم أتمكن من صياغة رد.';
   const storedReply = persistContent ? safeReply : '[نتيجة وسائط — لم تُحفظ نصياً]';
   db.saveMessage(userId, 'assistant', storedReply, type, null, { processingStatus: 'answered', conversationId });
@@ -162,6 +173,12 @@ function buildLayan2Prompt(user, context, activeMemories, intent, extraBlock = '
     recentMessages: recent,
     toolResultsText: extraBlock || undefined,
     currentMessage,
+    // LAYAN 3.1: transient state snapshot + reply target (attached to the
+    // DB context object in handleIncoming before any prompt is built).
+    context: {
+      replyTarget: context.replyTarget || null,
+      conversationState: context.conversationState || null,
+    },
   });
   // Time context (kept from the legacy builder) as untrusted reference data.
   const localTime = personality.localTimeDescription(user);
@@ -182,8 +199,13 @@ async function handleIncoming({
   media = null, telegramChatId = null,
   // LAYAN 3.0: staged sending hooks supplied by the Telegram layer.
   sendPart = null, abortToken = null, newIncomingCheck = null,
+  // LAYAN 3.1: the exact Telegram message this one replies to, if any:
+  // { telegramMessageId, text } — extracted in the Telegram layer.
+  replyTarget = null,
 }) {
   const trace = diagnostics.track('conversation');
+  // LAYAN 3.1: per-stage timing (durations only, never content).
+  const timer = responseMetrics.createTimer();
   trace.stage('RECEIVED');
   const messageText = String(text || '');
   let user = db.upsertUser({ telegramId, username, displayName });
@@ -228,13 +250,32 @@ async function handleIncoming({
 
   // Load context before saving the current message to avoid duplication.
   const context = contextEngine.loadContext(user.id, messageText, telegramChatId);
+  timer.mark('contextLoad');
   const messageId = db.saveMessage(user.id, 'user', storedText, storedMessageType, telegramMessageId, {
     telegramChatId, conversationId: context.conversation.id, processingStatus: 'processing',
   });
   if (!sensitive) {
-    contextEngine.trackIncomingMessage(user.id, messageId, messageText, storedMessageType, telegramChatId);
+    const tracked = contextEngine.trackIncomingMessage(user.id, messageId, messageText, storedMessageType, telegramChatId);
     try { db.applyRelationshipReassessment(user.id); }
     catch (e) { logger.error('conversation', `فشل إعادة تقييم العلاقة تلقائياً: ${e.message}`); }
+    // LAYAN 3.1: update the transient conversation state (topic / tone /
+    // correction / reply target) and attach its snapshot to the context so
+    // every prompt built below carries it. Sensitive messages never noted.
+    try {
+      const familiarity = context.relationship && context.relationship.familiarity != null
+        ? context.relationship.familiarity : null;
+      conversationState.noteMessage(user.id, {
+        text: messageText,
+        topic: tracked && tracked.topic ? tracked.topic.title : null,
+        familiarityLevel: familiarity,
+        replyTarget,
+        hasMedia: Boolean(isImage || isVideo || isAudio),
+      });
+      context.replyTarget = replyTarget;
+      context.conversationState = conversationState.snapshotForPrompt(user.id);
+    } catch (e) {
+      logger.warn('conversation', `تعذر تحديث حالة المحادثة: ${e.message}`);
+    }
   }
 
   // LAYAN 2.0 pipeline: routing, identity intent, LRS evaluation, security checks.
@@ -349,7 +390,9 @@ async function handleIncoming({
   }
 
   const activeMemories = context.relevantMemories.length ? context.relevantMemories : context.memories;
+  const promptStartedAt = responseMetrics.now();
   const systemPrompt = buildLayan2Prompt(user, context, activeMemories, intent, researchBlock, messageText);
+  timer.add('promptBuild', responseMetrics.now() - promptStartedAt);
   const history = context.recent
     .filter((message) => ['user', 'assistant', 'model'].includes(message.role))
     .map((message) => ({ role: message.role === 'user' ? 'user' : 'assistant', text: message.text }));
@@ -381,7 +424,12 @@ async function handleIncoming({
       const turnText = stage === 0
         ? messageText
         : `الطلب الأصلي: ${messageText}\nما أرسلته بالفعل في هذا الرد:\n${sentParts.map((part) => `- ${part.text}`).join('\n')}\nأكمل بحسب تعليمات CONTINUATION TASK.`;
-      raw = await gemini.generate(turnPrompt, turnText, history, { userId: user.id });
+      const generationStartedAt = responseMetrics.now();
+      try {
+        raw = await gemini.generate(turnPrompt, turnText, history, { userId: user.id });
+      } finally {
+        timer.add('gemini', responseMetrics.now() - generationStartedAt);
+      }
     } catch (e) {
       processingError = e.message;
       logger.error('conversation', `فشل توليد الرد: ${e.message}`);
@@ -397,7 +445,8 @@ async function handleIncoming({
 
     const parsed = multiMessage.parseModelReply(raw, {
       allowMulti: multiEnabled,
-      maxMessages: Number(settings.get('maxResponseMessages')) || 3,
+      // LAYAN 3.1: effective cap honors maxMessagesPerResponse alias.
+      maxMessages: Number(settings.effectiveMaxMessages ? settings.effectiveMaxMessages() : settings.get('maxResponseMessages')) || 3,
       allowContinuation: true,
     });
     if (parsed.parseFailed) {
@@ -434,6 +483,11 @@ async function handleIncoming({
   }
 
   const reply = sentParts.map((part) => part.text).join('\n\n');
+  // LAYAN 3.1: record the sent reply in transient state (clears pending).
+  if (sentParts.length && !cancelled) {
+    try { conversationState.noteAssistantReply(user.id, reply); }
+    catch (e) { logger.warn('conversation', `تعذر تحديث حالة المحادثة بعد الرد: ${e.message}`); }
+  }
   updateMemorySafely(user.id, messageText, reply, { messageId, sourceRef: messageReference(messageId) });
   contextEngine.markProcessed(messageId, processingError ? 'answered_with_error' : 'answered', {
     processing_error: processingError,
@@ -442,7 +496,7 @@ async function handleIncoming({
     cancelled_mid_reply: cancelled ? 1 : 0,
   });
   trace.stage('SENT');
-  return { action: 'reply', user, reply, messages: sentParts, messageId, processingError, continuationStages: stage, cancelledMidReply: cancelled, intent };
+  return { action: 'reply', user, reply, messages: sentParts, messageId, processingError, continuationStages: stage, cancelledMidReply: cancelled, intent, metrics: timer.summary() };
 }
 
 module.exports = {

@@ -61,6 +61,23 @@ const REGISTRY = [
   { key: 'emojiAllowed', category: 'style', type: 'bool', label: 'الإيموجي مسموح', description: 'إيموجي إضافي حسب الحاجة وليس بديلاً عن الكلام', restartRequired: false },
   { key: 'dialectPreference', category: 'style', type: 'enum', values: ['iraqi_basra', 'iraqi_light', 'clear_arabic'], label: 'تفضيل اللهجة', description: 'اللهجة العامة الافتراضية؛ طلب المستخدم يتقدم عليها', restartRequired: false },
 
+  // ---- LAYAN 3.1: محادثة طبيعية ----
+  { key: 'naturalConversationEnabled', category: 'style', type: 'bool', label: 'المحادثة الطبيعية (3.1)', description: 'طبقة الأسلوب الطبيعي: تصحيح، رسائل قصيرة، إيموجي سياقي، عدم إقحام تقني', restartRequired: false },
+  { key: 'emojiEnabled', category: 'style', type: 'bool', label: 'الإيموجي مفعّل', description: 'اسم 3.1 للإيموجي؛ الفعّال = emojiEnabled و emojiAllowed معاً', restartRequired: false },
+  { key: 'diacriticsEnabled', category: 'style', type: 'bool', label: 'التشكيل مفعّل في الردود', description: 'الافتراضي معطّل: تُزال الحركات من ردود ليان الصادرة', restartRequired: false },
+  { key: 'technicalDisclosureMode', category: 'style', type: 'enum', values: ['never_unprompted', 'direct_only', 'allowed'], label: 'الإفصاح التقني', description: 'direct_only = لا ذكر تقني بلا سؤال مباشر؛ never_unprompted أشد؛ allowed بلا قيد', restartRequired: false },
+  { key: 'shortReplyPreference', category: 'style', type: 'enum', values: ['auto', 'short', 'balanced', 'detailed'], label: 'تفضيل طول الرد (3.1)', description: 'auto = حسب السياق وتفضيل الشخص؛ القيم الأخرى تفرض نمطاً عاماً', restartRequired: false },
+  { key: 'contextDepth', category: 'general', type: 'int', min: 4, max: 30, label: 'عمق سياق المحادثة', description: 'عدد الرسائل الأخيرة المرسلة للنموذج كسياق', restartRequired: false },
+
+  // ---- LAYAN 3.1: توقيت وطابور ومبادرات ----
+  { key: 'responseTimingEnabled', category: 'timing', type: 'bool', label: 'توقيت الردود (3.1)', description: 'اسم 3.1 للتوقيت الديناميكي؛ الفعّال = responseTimingEnabled و dynamicTimingEnabled معاً', restartRequired: false },
+  { key: 'responseTimingMultiplier', category: 'timing', type: 'int', min: 25, max: 300, label: 'مضاعف توقيت الردود (%)', description: '100 = أهداف response-behavior.json كما هي؛ 50 = نصف التأخير الاصطناعي تقريباً', restartRequired: false },
+  { key: 'maxMessagesPerResponse', category: 'behavior', type: 'int', min: 1, max: 10, label: 'أقصى رسائل للرد (3.1)', description: 'اسم 3.1 لحد الرسائل؛ عند ضبطه يتقدم على maxResponseMessages', restartRequired: false },
+  { key: 'continuationEnabled', category: 'behavior', type: 'bool', label: 'المتابعة التلقائية (مبادرات واستكمال)', description: 'رسائل متابعة المجدول عند غياب المستخدم واستكمال الرد المرتبط بنفس الطلب؛ يُبقى responseContinuationEnabled مفتاحاً إضافياً لمرحلة الاستكمال', restartRequired: false },
+  { key: 'proactiveCooldownHours', category: 'behavior', type: 'int', min: 0, max: 168, label: 'تبريد المبادرات (ساعات)', description: 'أدنى فاصل بين مبادرة استباقية وأخرى لنفس الشخص؛ 0 = بلا تبريد إضافي', restartRequired: false },
+  { key: 'queueMaxPendingPerChat', category: 'behavior', type: 'int', min: 2, max: 50, label: 'حد تراكم الطابور لكل محادثة', description: 'حماية من تراكم غير محدود؛ الرسائل الزائدة تُرفض بتسجيل واضح', restartRequired: false },
+  { key: 'queueTaskTimeoutMs', category: 'behavior', type: 'int', min: 30000, max: 600000, label: 'مهلة مهمة الطابور (ms)', description: 'أقصى زمن لمهمة محادثة واحدة قبل إلغائها التعاوني', restartRequired: false },
+
   // ---- وسائط ----
   { key: 'mediaAnalysisEnabled', category: 'media', type: 'bool', label: 'تحليل الوسائط', description: 'تفعيل عام لأدوات الصور والفيديو والصوت ضمن الغرض الفعلي للرسالة', restartRequired: false },
   { key: 'mediaTimeoutMs', category: 'media', type: 'int', min: 5000, max: 120000, label: 'مهلة معالجة الوسائط (ms)', description: 'أقصى زمن لتحليل الملف الواحد', restartRequired: false },
@@ -93,6 +110,20 @@ const runtime = {
   humorAllowed: null,
   emojiAllowed: null,
   dialectPreference: null,
+  // LAYAN 3.1 runtime slots (null = use defaultValue).
+  naturalConversationEnabled: null,
+  emojiEnabled: null,
+  diacriticsEnabled: null,
+  technicalDisclosureMode: null,
+  shortReplyPreference: null,
+  contextDepth: null,
+  responseTimingEnabled: null,
+  responseTimingMultiplier: null,
+  maxMessagesPerResponse: null,
+  continuationEnabled: null,
+  proactiveCooldownHours: null,
+  queueMaxPendingPerChat: null,
+  queueTaskTimeoutMs: null,
   mediaAnalysisEnabled: null,
   mediaTimeoutMs: null,
 };
@@ -153,6 +184,29 @@ function defaultValue(key) {
     case 'humorAllowed': return true;
     case 'emojiAllowed': return true;
     case 'dialectPreference': return 'iraqi_basra';
+    // LAYAN 3.1 defaults: natural on, emoji on, diacritics off, timing on.
+    case 'naturalConversationEnabled': return config.naturalConversationEnabled !== false;
+    case 'emojiEnabled': return config.emojiEnabled !== false;
+    case 'diacriticsEnabled': return config.diacriticsEnabled === true;
+    case 'technicalDisclosureMode': {
+      const mode = config.technicalDisclosureMode;
+      return ['never_unprompted', 'direct_only', 'allowed'].includes(mode) ? mode : 'direct_only';
+    }
+    case 'shortReplyPreference': {
+      const pref = config.shortReplyPreference;
+      return ['auto', 'short', 'balanced', 'detailed'].includes(pref) ? pref : 'auto';
+    }
+    case 'contextDepth': return config.contextDepth || 12;
+    case 'responseTimingEnabled': return config.responseTimingEnabled !== false;
+    case 'responseTimingMultiplier': {
+      const mult = Number(config.responseTimingMultiplier);
+      return Number.isFinite(mult) ? Math.max(25, Math.min(300, mult)) : 100;
+    }
+    case 'maxMessagesPerResponse': return config.maxMessagesPerResponse > 0 ? config.maxMessagesPerResponse : config.maxResponseMessages;
+    case 'continuationEnabled': return config.continuationEnabled !== false;
+    case 'proactiveCooldownHours': return config.proactiveCooldownHours ?? 24;
+    case 'queueMaxPendingPerChat': return config.queueMaxPendingPerChat || 10;
+    case 'queueTaskTimeoutMs': return config.queueTaskTimeoutMs || 120000;
     case 'mediaAnalysisEnabled': return config.enableMediaAnalysis;
     case 'mediaTimeoutMs': return config.toolTimeoutMs;
     case 'geminiMaxPerMinute': return config.geminiMaxPerMinute;
@@ -350,10 +404,56 @@ function updateEnvFile(key, rawValue, actorId = null) {
   return { key: entry.envKey, value: validated.value, restartRequired: Boolean(entry.restartRequired) };
 }
 
+// ---------------------------------------------------------------------------
+// LAYAN 3.1 — effective values across legacy + 3.1 alias keys.
+// Legacy keys keep working unchanged; the 3.1 name, when explicitly set
+// (dynamic override or env), takes precedence for that one concern.
+// ---------------------------------------------------------------------------
+function isEmojiEnabled() {
+  try { return get('emojiEnabled') !== false && get('emojiAllowed') !== false; }
+  catch (e) { return true; }
+}
+
+function isResponseTimingEnabled() {
+  try { return get('responseTimingEnabled') !== false && get('dynamicTimingEnabled') !== false; }
+  catch (e) { return true; }
+}
+
+function isNaturalConversationEnabled() {
+  try { return get('naturalConversationEnabled') !== false; }
+  catch (e) { return true; }
+}
+
+function isProactiveContinuationEnabled() {
+  try { return get('continuationEnabled') !== false; }
+  catch (e) { return true; }
+}
+
+function effectiveMaxMessages() {
+  ensureLoaded();
+  if (runtime.maxMessagesPerResponse != null) return runtime.maxMessagesPerResponse;
+  if (config.maxMessagesPerResponse > 0) return config.maxMessagesPerResponse;
+  return get('maxResponseMessages');
+}
+
+function effectiveContextDepth() {
+  try {
+    const depth = Number(get('contextDepth'));
+    if (Number.isFinite(depth) && depth >= 4) return Math.min(30, Math.floor(depth));
+  } catch (e) { /* fall through */ }
+  return 12;
+}
+
 module.exports = {
   REGISTRY,
   applyRuntime,
   get,
+  isEmojiEnabled,
+  isResponseTimingEnabled,
+  isNaturalConversationEnabled,
+  isProactiveContinuationEnabled,
+  effectiveMaxMessages,
+  effectiveContextDepth,
   set,
   reset,
   list,
