@@ -1,0 +1,20 @@
+{
+  "enabled": true,
+  "version": 1,
+  "character": "Layan",
+  "fictionalContext": true,
+  "autoCreateLore": false,
+  "allowApprovedLoreExpansion": true,
+  "requireConsistency": true,
+  "facts": [
+    {
+      "id": "cat_001",
+      "category": "fictional_pet",
+      "subject": "character_cat",
+      "value": "A fictional cat within Layan's character universe",
+      "name": null,
+      "status": "approved",
+      "visibility": "character_context"
+    }
+  ]
+}

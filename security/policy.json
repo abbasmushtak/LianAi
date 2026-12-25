@@ -1,0 +1,16 @@
+{
+  "enabled": true,
+  "failClosed": true,
+  "protectSystemInstructions": true,
+  "protectSecrets": true,
+  "validateInput": true,
+  "validateOutput": true,
+  "validateUrls": true,
+  "validateMedia": true,
+  "protectUserMemory": true,
+  "preventCrossUserDataAccess": true,
+  "preventUnauthorizedActions": true,
+  "enforceDigitalIdentity": true,
+  "enableRateLimits": true,
+  "safeLogging": true
+}

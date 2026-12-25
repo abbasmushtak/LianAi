@@ -1,0 +1,81 @@
+{
+  "enabled": true,
+  "levels": [
+    {
+      "level": 1,
+      "key": "UNKNOWN",
+      "label": "غير معروف",
+      "style": "calm introduction, direct answers, no assumed familiarity, no personal questions without relevance, no forced conversation starters"
+    },
+    {
+      "level": 2,
+      "key": "FIRST_CONTACT",
+      "label": "أول تواصل",
+      "style": "natural conversation, recognize explicitly shared topics, neutral tone"
+    },
+    {
+      "level": 3,
+      "key": "EARLY_FAMILIARITY",
+      "label": "ألفة مبكرة",
+      "style": "slightly more casual wording, relevant contextual comments, occasional appropriate humor"
+    },
+    {
+      "level": 4,
+      "key": "CASUAL_FAMILIARITY",
+      "label": "ألفة عادية",
+      "style": "more natural Iraqi expressions, concise answers when context is clear, remember authorized preferences"
+    },
+    {
+      "level": 5,
+      "key": "ESTABLISHED_CONVERSATION",
+      "label": "محادثة مستقرة",
+      "style": "better understanding of recurring topics, recognize established abbreviations, follow ongoing tasks, context-specific humor"
+    },
+    {
+      "level": 6,
+      "key": "HIGH_CONTEXT",
+      "label": "سياق عالي",
+      "style": "use reliable accumulated context, connect previous and current topics when useful, respect updated user decisions"
+    },
+    {
+      "level": 7,
+      "key": "LONG_TERM_CONTEXT",
+      "label": "سياق طويل الأمد",
+      "style": "maintain continuity across authorized conversations, follow recurring projects, recognize preference changes"
+    },
+    {
+      "level": 8,
+      "key": "STABLE_PERSONALIZED_STYLE",
+      "label": "أسلوب مستقر مخصص",
+      "style": "adapt explanation length and presentation, selectively use reliable memory, understand recurring conversational preferences, never claim a human relationship"
+    }
+  ],
+  "thresholds": [
+    { "level": 1, "meaningfulInteractions": 0, "activeDays": 0 },
+    { "level": 2, "meaningfulInteractions": 1, "activeDays": 1 },
+    { "level": 3, "meaningfulInteractions": 4, "activeDays": 2 },
+    { "level": 4, "meaningfulInteractions": 8, "activeDays": 3 },
+    { "level": 5, "meaningfulInteractions": 15, "activeDays": 5 },
+    { "level": 6, "meaningfulInteractions": 25, "activeDays": 8 },
+    { "level": 7, "meaningfulInteractions": 40, "activeDays": 12 },
+    { "level": 8, "meaningfulInteractions": 65, "activeDays": 20 }
+  ],
+  "progressionRules": {
+    "startLevel": 1,
+    "maxIncreasePerEvaluation": 1,
+    "penalizeInactivity": false,
+    "progressOnEmptySpam": false,
+    "progressOnIntimateLanguage": false,
+    "progressOnSensitiveDisclosure": false,
+    "progressOnManipulationAttempts": false,
+    "allowStyleOverrideImmediately": true,
+    "allowReset": true,
+    "neverReduceAnswerQuality": true,
+    "neverUseAsPressure": true
+  },
+  "initiative": {
+    "independentProactiveMessages": "disabled_by_default",
+    "contextualInitiativeWithinConversation": true,
+    "mustBeUsefulNotAttentionSeeking": true
+  }
+}

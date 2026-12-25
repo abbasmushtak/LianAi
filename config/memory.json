@@ -1,0 +1,24 @@
+{
+  "enabled": true,
+  "memoryVersion": 1,
+  "categories": [
+    "short_term_context",
+    "long_term_user_memory",
+    "project_memory",
+    "style_preferences",
+    "relationship_state",
+    "character_lore",
+    "tool_results"
+  ],
+  "rules": {
+    "storeUnverifiedAssumptions": false,
+    "storeCredentials": false,
+    "inferIdentityFromImagesOrNames": false,
+    "storeFailedToolsAsSuccess": false,
+    "supportDeletionAndCorrection": true,
+    "isolatePerUser": true,
+    "retrieveOnlyRelevantContext": true,
+    "respectUpdatedPreferences": true
+  },
+  "persistentRecordFields": ["value", "source", "createdAt", "updatedAt", "confidence", "verificationStatus", "validityStatus", "deletable"]
+}

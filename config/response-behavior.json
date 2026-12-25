@@ -1,0 +1,24 @@
+{
+  "enabled": true,
+  "minimumDelayMs": 1200,
+  "maximumDelayMs": 12000,
+  "includeProcessingTime": true,
+  "typingEnabled": true,
+  "typingRefreshMs": 4000,
+  "randomizationEnabled": true,
+  "targets": {
+    "simpleGreetingMs": [1000, 3000],
+    "shortQuestionMs": [2000, 4000],
+    "normalConversationMs": [3000, 6000],
+    "mediumExplanationMs": [4000, 8000],
+    "complexAnalysisMs": "actualProcessingTime",
+    "videoAnalysisMs": "actualProcessingTime"
+  },
+  "rules": {
+    "neverDelayUrgentOrSafetyResponses": true,
+    "neverUseTimingAsPunishment": true,
+    "neverApplyDelayTwice": true,
+    "perChatQueue": true,
+    "preventOverlappingResponses": true
+  }
+}

@@ -178,29 +178,49 @@ function registerMessageHandler(telegramClient) {
       // Do not write message contents to logs; they may contain secrets.
       logger.info('layan', `رسالة ${messageType} من ${telegramId} (${text.length} حروف نص)`);
 
-      const result = await conversation.handleIncoming({
-        telegramId,
-        username,
-        displayName,
-        text,
-        messageType,
-        telegramMessageId: message.id,
-        telegramChatId: getTelegramChatId(message),
-        media,
-      });
+      const chatId = getTelegramChatId(message);
+      // LAYAN 2.0: serialize per chat so responses never overlap, start the
+      // typing indicator, measure processing time, then apply the remaining
+      // configured delay before sending.
+      await chatQueue.enqueue(chatId, telegramId, async () => {
+        const typing = typingManager.startTyping(
+          typingManager.gramJsTypingAdapter(telegramClient, Api),
+          chatId != null ? chatId : telegramId,
+        );
+        const startedAt = Date.now();
+        try {
+          const result = await conversation.handleIncoming({
+            telegramId,
+            username,
+            displayName,
+            text,
+            messageType,
+            telegramMessageId: message.id,
+            telegramChatId: chatId,
+            media,
+          });
 
-      if (result.action === 'pending') {
-        if (global.__notifyAdmins) {
-          await global.__notifyAdmins(
-            `🆕 طلب جديد بانتظار الموافقة:\n👤 ${displayName || username || telegramId}\n🆔 ${telegramId}`
-          );
+          if (result.action === 'pending') {
+            if (global.__notifyAdmins) {
+              await global.__notifyAdmins(
+                `🆕 طلب جديد بانتظار الموافقة:\n👤 ${displayName || username || telegramId}\n🆔 ${telegramId}`
+              );
+            }
+            return; // لا رد قبل الموافقة
+          }
+          if (result.action === 'blocked' || result.action === 'paused') return;
+          if (result.action === 'reply' && result.reply) {
+            const processingMs = Date.now() - startedAt;
+            const category = responseTiming.categoryFor(text, Boolean(media));
+            const remaining = responseTiming.remainingDelay(category, processingMs);
+            if (remaining > 0) await responseTiming.sleep(remaining);
+            await telegramClient.sendMessage(sender || telegramId, { message: result.reply });
+          }
+        } finally {
+          // Reliable cleanup: typing always stops, even on errors.
+          typing.stop();
         }
-        return; // لا رد قبل الموافقة
-      }
-      if (result.action === 'blocked') return;
-      if (result.action === 'reply' && result.reply) {
-        await telegramClient.sendMessage(sender || telegramId, { message: result.reply });
-      }
+      });
     } catch (e) {
       logger.error('layan', `خطأ في معالجة رسالة: ${e.message}`);
     }
@@ -268,6 +288,7 @@ async function startLayan() {
 async function stopLayan() {
   closeAuthInput();
   running = false;
+  try { chatQueue.shutdown(); } catch (e) { /* ignore */ }
   if (client) {
     const currentClient = client;
     client = null;

@@ -1,0 +1,28 @@
+{
+  "imageAnalysis": {
+    "enabled": true,
+    "maxFileSizeMB": 10,
+    "supportedMimeTypes": ["image/jpeg", "image/png", "image/webp", "image/gif"],
+    "deleteAfterProcessing": true,
+    "temporaryFilesEnabled": true
+  },
+  "videoAnalysis": {
+    "enabled": true,
+    "maxFileSizeMB": 30,
+    "maxDurationSeconds": 120,
+    "temporaryFilesEnabled": true,
+    "deleteAfterProcessing": true,
+    "fallbackToFrameAnalysis": false
+  },
+  "errorCategories": [
+    "FILE_TOO_LARGE",
+    "VIDEO_TOO_LONG",
+    "UNSUPPORTED_FORMAT",
+    "RETRIEVAL_FAILURE",
+    "PROCESSING_FAILURE",
+    "TIMEOUT",
+    "PROVIDER_UNSUPPORTED",
+    "QUOTA_EXCEEDED",
+    "AUDIO_ANALYSIS_FAILURE"
+  ]
+}

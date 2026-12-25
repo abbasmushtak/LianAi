@@ -33,6 +33,13 @@ async function main() {
     console.log('   (النظام سيعمل بوضع جزئي — راجع ملف .env)\n');
   }
 
+  // LAYAN 2.0: validate canonical JSON configuration (config/, security/).
+  const configProblems = require('./src/configLoader').startupReport();
+  if (configProblems.length) {
+    console.log('\n⚠️  تحذيرات إعداد JSON:');
+    configProblems.forEach((w) => console.log(`   - ${w}`));
+  }
+
   db.initDb();
   gemini.loadSettings();
   db.applyRetention();

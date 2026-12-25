@@ -324,6 +324,35 @@ function migrate() {
       created_at TEXT DEFAULT (datetime('now')),
       reviewed_at TEXT
     );
+    -- LAYAN 2.0: Relationship System (LRS) per-user familiarity state.
+    CREATE TABLE IF NOT EXISTS lrs_state (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id),
+      relationship_level INTEGER NOT NULL DEFAULT 1,
+      interaction_count INTEGER NOT NULL DEFAULT 0,
+      meaningful_interaction_count INTEGER NOT NULL DEFAULT 0,
+      active_days INTEGER NOT NULL DEFAULT 0,
+      context_confidence REAL NOT NULL DEFAULT 0,
+      style_preferences_json TEXT,
+      initiative_preference TEXT DEFAULT 'unknown',
+      last_interaction_at TEXT,
+      updated_at TEXT DEFAULT (datetime('now'))
+    );
+    -- LAYAN 2.0: Character Lore Memory (CLM) proposals pending owner approval.
+    CREATE TABLE IF NOT EXISTS lore_proposals (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      proposal_id TEXT UNIQUE NOT NULL,
+      category TEXT NOT NULL,
+      subject TEXT,
+      value TEXT NOT NULL,
+      name TEXT,
+      status TEXT NOT NULL DEFAULT 'pending',
+      proposed_by INTEGER,
+      decided_by INTEGER,
+      notes TEXT,
+      created_at TEXT DEFAULT (datetime('now')),
+      decided_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_lore_proposals_status ON lore_proposals(status);
   `);
   // The following statements are kept separate because some older databases
   // already contain a subset of these tables.
@@ -1685,6 +1714,112 @@ function restoreBackup(filename) {
   return destination;
 }
 
+// ---------- LAYAN 2.0: LRS (relationship familiarity state) ----------
+function ensureLrsState(userId) {
+  initDb();
+  const user = getUserById(userId);
+  if (!user) return null;
+  let state = db.prepare('SELECT * FROM lrs_state WHERE user_id = ?').get(userId);
+  if (!state) {
+    db.prepare(`INSERT INTO lrs_state (user_id, relationship_level, interaction_count, meaningful_interaction_count, active_days, context_confidence, style_preferences_json, initiative_preference, last_interaction_at, updated_at)
+      VALUES (?, 1, 0, 0, 0, 0, '{}', 'unknown', NULL, ?)`).run(userId, nowIso());
+    state = db.prepare('SELECT * FROM lrs_state WHERE user_id = ?').get(userId);
+  }
+  return state;
+}
+
+function getLrsState(userId) {
+  initDb();
+  const state = ensureLrsState(userId);
+  if (!state) return null;
+  return { ...state, style_preferences: parseJson(state.style_preferences_json, {}) };
+}
+
+function updateLrsState(userId, fields = {}) {
+  initDb();
+  ensureLrsState(userId);
+  const allowed = ['relationship_level', 'interaction_count', 'meaningful_interaction_count', 'active_days', 'context_confidence', 'style_preferences', 'initiative_preference', 'last_interaction_at'];
+  const updates = [];
+  const values = [];
+  for (const field of allowed) {
+    if (fields[field] === undefined) continue;
+    if (field === 'relationship_level') {
+      const level = Math.max(1, Math.min(8, Math.round(Number(fields[field]) || 1)));
+      updates.push('relationship_level = ?'); values.push(level);
+    } else if (field === 'style_preferences') {
+      updates.push('style_preferences_json = ?'); values.push(stringifyJson(fields[field]));
+    } else if (field === 'interaction_count' || field === 'meaningful_interaction_count' || field === 'active_days') {
+      updates.push(`${field} = ?`); values.push(Math.max(0, Math.round(Number(fields[field]) || 0)));
+    } else if (field === 'context_confidence') {
+      updates.push('context_confidence = ?'); values.push(Math.max(0, Math.min(1, Number(fields[field]) || 0)));
+    } else {
+      updates.push(`${field} = ?`); values.push(fields[field] == null ? null : String(fields[field]));
+    }
+  }
+  if (!updates.length) return getLrsState(userId);
+  updates.push('updated_at = ?'); values.push(nowIso(), userId);
+  db.prepare(`UPDATE lrs_state SET ${updates.join(', ')} WHERE user_id = ?`).run(...values);
+  return getLrsState(userId);
+}
+
+function recordLrsInteraction(userId, { meaningful = false, at = null } = {}) {
+  initDb();
+  const state = ensureLrsState(userId);
+  if (!state) return null;
+  const when = at || nowIso();
+  const last = state.last_interaction_at ? new Date(state.last_interaction_at) : null;
+  let activeDays = state.active_days || 0;
+  if (last && !Number.isNaN(last.getTime())) {
+    const dayMs = 24 * 60 * 60 * 1000;
+    const currentDay = new Date(when);
+    const diffDays = Math.floor((Date.UTC(currentDay.getUTCFullYear(), currentDay.getUTCMonth(), currentDay.getUTCDate())) -
+      Date.UTC(last.getUTCFullYear(), last.getUTCMonth(), last.getUTCDate())) / dayMs;
+    if (diffDays >= 1) activeDays += 1; // a new active day; inactivity is never penalized
+  } else if (!last) {
+    activeDays = Math.max(activeDays, 1);
+  }
+  return updateLrsState(userId, {
+    interaction_count: (state.interaction_count || 0) + 1,
+    meaningful_interaction_count: (state.meaningful_interaction_count || 0) + (meaningful ? 1 : 0),
+    active_days: activeDays,
+    last_interaction_at: when,
+  });
+}
+
+// ---------- LAYAN 2.0: Character lore proposals ----------
+function createLoreProposal({ proposalId, category, subject = null, value, name = null, proposedBy = null, notes = null }) {
+  initDb();
+  const id = String(proposalId || `lore-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+  db.prepare(`INSERT INTO lore_proposals (proposal_id, category, subject, value, name, status, proposed_by, notes, created_at)
+    VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)`)
+    .run(id, String(category || 'general').slice(0, 60), subject ? String(subject).slice(0, 100) : null,
+      String(value).slice(0, 2000), name ? String(name).slice(0, 100) : null,
+      proposedBy == null ? null : Number(proposedBy), notes ? String(notes).slice(0, 500) : null, nowIso());
+  return getLoreProposal(id);
+}
+
+function getLoreProposal(proposalId) {
+  initDb();
+  return db.prepare('SELECT * FROM lore_proposals WHERE proposal_id = ?').get(String(proposalId)) || null;
+}
+
+function listLoreProposals(status = null) {
+  initDb();
+  return status
+    ? db.prepare('SELECT * FROM lore_proposals WHERE status = ? ORDER BY id DESC').all(String(status))
+    : db.prepare('SELECT * FROM lore_proposals ORDER BY id DESC').all();
+}
+
+function decideLoreProposal(proposalId, status, decidedBy, notes = null) {
+  initDb();
+  if (!['approved', 'rejected'].includes(status)) throw new Error('حالة اقتراح lore غير صالحة');
+  const proposal = getLoreProposal(proposalId);
+  if (!proposal) return null;
+  db.prepare(`UPDATE lore_proposals SET status = ?, decided_by = ?, decided_at = ?, notes = COALESCE(?, notes) WHERE proposal_id = ?`)
+    .run(status, Number(decidedBy), nowIso(), notes ? String(notes).slice(0, 500) : null, String(proposalId));
+  return getLoreProposal(proposalId);
+}
+
 function closeDb() {
   if (db) { db.close(); db = null; }
 }
@@ -1712,4 +1847,6 @@ module.exports = {
   logApiUsage, countApiUsageToday, countApiUsageLastMinute, countApiUsageMonth, countApiUsageTokensToday,
   audit, getRecentAudit, getSetting, setSetting, isIntakePaused, setIntakePaused, getUserMessages,
   logToolUsage, getToolUsage, getToolUsageStats, getStats, getDatabaseHealth, createBackup, restoreBackup, closeDb,
+  ensureLrsState, getLrsState, updateLrsState, recordLrsInteraction,
+  createLoreProposal, getLoreProposal, listLoreProposals, decideLoreProposal,
 };

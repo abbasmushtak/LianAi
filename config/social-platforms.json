@@ -1,0 +1,20 @@
+{
+  "enabled": true,
+  "platforms": {
+    "youtube": { "enabled": true, "adapter": "oembed_metadata", "fullMediaDownload": false },
+    "tiktok": { "enabled": true, "adapter": "oembed_metadata", "fullMediaDownload": false },
+    "instagram": { "enabled": true, "adapter": "oembed_metadata", "fullMediaDownload": false },
+    "facebook": { "enabled": false, "adapter": "none", "reason": "requires authorized retrieval; disabled until configured" },
+    "x": { "enabled": false, "adapter": "none", "reason": "requires authorized retrieval; disabled until configured" },
+    "telegramPublic": { "enabled": true, "adapter": "public_channel_metadata", "fullMediaDownload": false },
+    "directImage": { "enabled": true, "adapter": "direct_media" },
+    "directVideo": { "enabled": true, "adapter": "direct_media" },
+    "website": { "enabled": true, "adapter": "public_html_fetch" }
+  },
+  "rules": {
+    "neverBypassAuthOrPrivacy": true,
+    "distinguishMetadataFromMediaAnalysis": true,
+    "reportAccessLimitationsHonestly": true,
+    "noIdentityAgeGenderInferenceFromAccounts": true
+  }
+}

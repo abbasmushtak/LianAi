@@ -1,0 +1,15 @@
+{
+  "personalityV2": true,
+  "identityController": true,
+  "relationshipSystem": true,
+  "characterLoreMemory": true,
+  "adaptiveResponseDelay": true,
+  "typingIndicator": true,
+  "memorySystem": true,
+  "imageAnalysis": true,
+  "videoAnalysis": true,
+  "socialLinkAnalysis": true,
+  "accountAnalysis": false,
+  "securityValidation": true,
+  "diagnostics": true
+}

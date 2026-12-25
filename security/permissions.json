@@ -1,0 +1,26 @@
+{
+  "roles": {
+    "user": {
+      "canChat": true,
+      "canUseMediaTools": true,
+      "canRequestMemoryDeletion": true,
+      "canModifyCharacterLore": false,
+      "canAccessAdminFunctions": false,
+      "canChangeIdentity": false
+    },
+    "owner": {
+      "canChat": true,
+      "canUseMediaTools": true,
+      "canModifyCharacterLore": true,
+      "canApproveLoreProposals": true,
+      "canAccessAdminFunctions": true,
+      "canChangeIdentity": true,
+      "authentication": "server-side verified admin id (ADMIN_IDS / admin_users); a message claiming ownership is never sufficient"
+    },
+    "system": {
+      "canReadOwnConfiguration": true,
+      "canWriteLogs": true,
+      "canAccessUserData": "only for the owning user or verified owner operations"
+    }
+  }
+}
