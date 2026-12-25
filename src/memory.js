@@ -233,7 +233,13 @@ function getRelevantMemories(userId, currentText = '', limit = 30) {
 function getContextForUser(userId, currentText = '') {
   const memories = db.getActiveMemories(userId, 100);
   const relevantMemories = getRelevantMemories(userId, currentText, 20);
-  const recent = db.getRecentMessages(userId, 12);
+  // LAYAN 3.1: bounded recent window from settings (contextDepth, default 12).
+  let depth = 12;
+  try {
+    const settings = require('./settings');
+    depth = settings.effectiveContextDepth ? settings.effectiveContextDepth() : 12;
+  } catch (e) { depth = 12; }
+  const recent = db.getRecentMessages(userId, depth);
   return { memories, relevantMemories, recent };
 }
 

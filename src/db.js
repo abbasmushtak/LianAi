@@ -578,6 +578,26 @@ function listUsers(limit = 50) {
   return db.prepare('SELECT * FROM users ORDER BY last_seen DESC, id DESC LIMIT ?').all(safeLimit(limit, 50, 1000));
 }
 
+/** LAYAN 3.0: paginated user list for the interactive admin panel. */
+function listUsersPage(offset = 0, limit = 8) {
+  initDb();
+  const safeOffset = Math.max(0, Math.floor(Number(offset) || 0));
+  return db.prepare('SELECT * FROM users ORDER BY last_seen DESC, id DESC LIMIT ? OFFSET ?')
+    .all(safeLimit(limit, 8, 100), safeOffset);
+}
+
+function countUsers() {
+  initDb();
+  return db.prepare('SELECT COUNT(*) AS c FROM users').get().c;
+}
+
+/** Active conversations = users with a message in the recent window. */
+function countRecentActiveChats(minutes = 15) {
+  initDb();
+  const since = new Date(Date.now() - Math.max(1, minutes) * 60 * 1000).toISOString();
+  return db.prepare('SELECT COUNT(DISTINCT user_id) AS c FROM messages WHERE created_at >= ?').get(since).c;
+}
+
 function searchUsers(query, limit = 50) {
   initDb();
   const needle = String(query || '').trim().toLowerCase();
@@ -1826,7 +1846,7 @@ function closeDb() {
 
 module.exports = {
   initDb,
-  getUserByTelegramId, getUserById, listUsers, searchUsers, listPendingUsers, upsertUser, createUser,
+  getUserByTelegramId, getUserById, listUsers, listUsersPage, countUsers, countRecentActiveChats, searchUsers, listPendingUsers, upsertUser, createUser,
   setUserStatus, updateUserField, incrementMessageCount, deleteUser,
   ensureConversation, listConversations, getConversationById, updateConversation,
   saveMessage, getRecentMessages, getMessageById, getMessagesByConversation, searchMessages,

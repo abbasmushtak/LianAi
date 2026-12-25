@@ -72,9 +72,28 @@ function lastProactive(userId) {
   return db.getInteractionEvents(userId, 1000).find((event) => event.type === 'proactive') || null;
 }
 
+function cooldownHours() {
+  try {
+    const settings = require('./settings');
+    const value = Number(settings.get('proactiveCooldownHours'));
+    return Number.isFinite(value) && value >= 0 ? value : 24;
+  } catch (e) { return 24; }
+}
+
+function proactiveContinuationEnabled() {
+  try {
+    const settings = require('./settings');
+    return settings.isProactiveContinuationEnabled
+      ? settings.isProactiveContinuationEnabled()
+      : settings.get('continuationEnabled') !== false;
+  } catch (e) { return true; }
+}
+
 function canInitiate(userOrId, now = new Date()) {
   const user = typeof userOrId === 'object' ? userOrId : db.getUserById(userOrId);
   if (!user || user.status !== 'APPROVED') return { ok: false, reason: 'USER_NOT_APPROVED' };
+  // LAYAN 3.1: owner switch for proactive follow-ups (continuationEnabled).
+  if (!proactiveContinuationEnabled()) return { ok: false, reason: 'CONTINUATION_DISABLED' };
   const preferences = db.getInitiativePreferences(user.id);
   if (!preferences) return { ok: false, reason: 'NO_PREFERENCES' };
   if (!preferences.enabled || !preferences.proactive_consent) return { ok: false, reason: 'CONSENT_REQUIRED' };
@@ -82,6 +101,19 @@ function canInitiate(userOrId, now = new Date()) {
   if (isQuietHour(preferences, now)) return { ok: false, reason: 'QUIET_HOURS' };
   if (proactiveCount(user.id, preferences, now) >= preferences.max_per_day) return { ok: false, reason: 'DAILY_LIMIT' };
   if (db.getUnansweredMessages(user.id, 1).length) return { ok: false, reason: 'UNANSWERED_MESSAGE' };
+  // LAYAN 3.1: minimum gap between proactive messages for the same person.
+  // Absence is never turned into repeated "وينك / وين رحت" nudges: at most
+  // one topic-based proposal per cooldown window (default 24h).
+  const hours = cooldownHours();
+  if (hours > 0) {
+    const last = lastProactive(user.id);
+    if (last) {
+      const lastTime = Date.parse(last.created_at);
+      if (Number.isFinite(lastTime) && now.getTime() - lastTime < hours * 60 * 60 * 1000) {
+        return { ok: false, reason: 'COOLDOWN' };
+      }
+    }
+  }
   return { ok: true, user, preferences };
 }
 
@@ -99,7 +131,10 @@ function topicForUser(userId, preferences) {
 function proposalText(topic, parts) {
   if (!topic) return null;
   if (parts.hour >= 5 && parts.hour < 12 && /صباح|تحية/i.test(topic.title || '')) return `صباح الخير هل نبدأ يومك؟`;
-  return `هل تريد متابعة موضوع ${topic.title}؟`;
+  // LAYAN 3.1: natural Iraqi phrasing, topic-based only — never "وينك؟" /
+  // "وين رحت؟" nudges, and never when there is no suitable open topic
+  // (buildProposal already returns NO_SUITABLE_TOPIC in that case).
+  return `نكمل موضوع ${topic.title}؟`;
 }
 
 function buildProposal(userOrId, now = new Date()) {

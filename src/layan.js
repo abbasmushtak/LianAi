@@ -18,6 +18,8 @@ const conversation = require('./conversation');
 const chatQueue = require('./timing/chatQueue');
 const typingManager = require('./timing/typingManager');
 const responseTiming = require('./timing/responseTiming');
+// LAYAN 3.1: per-stage timing (durations only, never content).
+const responseMetrics = require('./core/responseMetrics');
 
 let client = null;
 let running = false;
@@ -112,6 +114,30 @@ function getSenderDetails(message) {
   });
 }
 
+/**
+ * LAYAN 3.1 — extract the exact message the sender replied to (GramJS
+ * reply), so short follow-ups bind to the right message. Best-effort:
+ * any failure returns null and conversation falls back to recent context.
+ */
+async function getReplyTarget(message) {
+  try {
+    const replyMsgId = message.replyToMsgId != null
+      ? message.replyToMsgId
+      : (message.replyTo && message.replyTo.replyToMsgId != null ? message.replyTo.replyToMsgId : null);
+    if (replyMsgId == null) return null;
+    let replied = null;
+    if (typeof message.getReplyMessage === 'function') {
+      replied = await message.getReplyMessage();
+    }
+    return {
+      telegramMessageId: replyMsgId,
+      text: replied ? String(replied.text || '') : '',
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
 function getTelegramChatId(message) {
   const raw = message.chatId && message.chatId.id != null
     ? message.chatId.id
@@ -183,10 +209,21 @@ function registerMessageHandler(telegramClient) {
       logger.info('layan', `رسالة ${messageType} من ${telegramId} (${text.length} حروف نص)`);
 
       const chatId = getTelegramChatId(message);
+      // LAYAN 3.1: metrics timer starts at receipt (before any queue wait).
+      const metricsTimer = responseMetrics.createTimer();
+      // LAYAN 3.1: resolve the replied-to message (if any) before enqueue.
+      const replyTarget = await getReplyTarget(message);
+      // LAYAN 3.0: record the arrival BEFORE enqueueing so a running task can
+      // detect new input and stop sending stale reply parts.
+      chatQueue.noteIncoming(chatId, telegramId);
       // LAYAN 2.0: serialize per chat so responses never overlap, start the
       // typing indicator, measure processing time, then apply the remaining
       // configured delay before sending.
-      await chatQueue.enqueue(chatId, telegramId, async () => {
+      try {
+      await chatQueue.enqueue(chatId, telegramId, async (abortToken) => {
+        metricsTimer.add('queueWait', responseMetrics.now() - metricsTimer.start);
+        const incomingSnapshot = chatQueue.incomingSnapshot(chatId, telegramId);
+        const newIncomingCheck = () => chatQueue.hasNewIncoming(chatId, telegramId, incomingSnapshot);
         const typing = typingManager.startTyping(
           typingManager.gramJsTypingAdapter(telegramClient, Api),
           chatId != null ? chatId : telegramId,
@@ -202,6 +239,47 @@ function registerMessageHandler(telegramClient) {
             telegramMessageId: message.id,
             telegramChatId: chatId,
             media,
+            abortToken,
+            newIncomingCheck,
+            replyTarget,
+            // LAYAN 3.0: each reply part becomes a REAL separate Telegram
+            // message, sent in order. Parts already validated/persisted by
+            // the conversation engine before this callback runs.
+            sendPart: async (part, index) => {
+              // LAYAN 3.1: artificial delays are cancellable — if the person
+              // writes again (or the queue aborts) the pause ends early
+              // instead of running to completion and sending stale parts.
+              const shouldCancelDelay = () => abortToken.aborted || newIncomingCheck();
+              if (index === 0) {
+                // Delay once, before the FIRST part only; processing time
+                // already spent counts toward the category band.
+                const processingMs = Date.now() - startedAt;
+                const category = responseTiming.categoryFor(text, Boolean(media));
+                const remaining = responseTiming.remainingDelay(category, processingMs);
+                if (remaining > 0) {
+                  const delayStartedAt = responseMetrics.now();
+                  await responseTiming.sleepCancellable(remaining, shouldCancelDelay);
+                  metricsTimer.add('artificialDelay', responseMetrics.now() - delayStartedAt);
+                }
+              } else if (index > 0) {
+                // Natural pause between separate messages (700–1800ms band
+                // × multiplier). If a newer message arrived meanwhile,
+                // skip this now-stale part silently — the next queued task
+                // answers with fresh context.
+                const pause = responseTiming.betweenPartsDelay();
+                if (pause > 0) {
+                  const pauseStartedAt = responseMetrics.now();
+                  const cancelled = await responseTiming.sleepCancellable(pause, shouldCancelDelay);
+                  metricsTimer.add('artificialDelay', responseMetrics.now() - pauseStartedAt);
+                  if (cancelled) return;
+                }
+              }
+              const target = sender || telegramId;
+              const sendStartedAt = responseMetrics.now();
+              await telegramClient.sendMessage(target, { message: part.text });
+              metricsTimer.add('telegramSend', responseMetrics.now() - sendStartedAt);
+              logger.info('layan', `أرسل جزء ${index + 1} إلى ${telegramId}`);
+            },
           });
 
           if (result.action === 'pending') {
@@ -213,18 +291,45 @@ function registerMessageHandler(telegramClient) {
             return; // لا رد قبل الموافقة
           }
           if (result.action === 'blocked' || result.action === 'paused') return;
-          if (result.action === 'reply' && result.reply) {
+          // Parts were already delivered live through sendPart. If no sendPart
+          // path executed (e.g. callers without hooks), send the joined reply.
+          if (result.action === 'reply' && !result.messages && result.reply) {
             const processingMs = Date.now() - startedAt;
             const category = responseTiming.categoryFor(text, Boolean(media));
             const remaining = responseTiming.remainingDelay(category, processingMs);
-            if (remaining > 0) await responseTiming.sleep(remaining);
+            if (remaining > 0) {
+              const delayStartedAt = responseMetrics.now();
+              await responseTiming.sleepCancellable(remaining, () => abortToken.aborted);
+              metricsTimer.add('artificialDelay', responseMetrics.now() - delayStartedAt);
+            }
+            const sendStartedAt = responseMetrics.now();
             await telegramClient.sendMessage(sender || telegramId, { message: result.reply });
+            metricsTimer.add('telegramSend', responseMetrics.now() - sendStartedAt);
+          }
+          // Merge engine-stage durations (contextLoad/promptBuild/gemini)
+          // measured inside conversation.handleIncoming.
+          if (result.metrics) {
+            for (const [stage, ms] of Object.entries(result.metrics)) {
+              if (stage !== 'totalMs') metricsTimer.add(stage.replace(/Ms$/, ''), ms);
+            }
           }
         } finally {
           // Reliable cleanup: typing always stops, even on errors.
           typing.stop();
+          // LAYAN 3.1: durations-only timing line (no content/secrets).
+          responseMetrics.logSummary(metricsTimer, 'layan', { telegramId });
         }
+      }, {
+        // LAYAN 3.1: GramJS redelivery protection per Telegram message id.
+        dedupeKey: message.id != null ? `${chatId}:${telegramId}:${message.id}` : null,
       });
+      } catch (queueError) {
+        if (['QUEUE_FULL', 'DUPLICATE_MESSAGE', 'QUEUE_TIMEOUT'].includes(queueError && queueError.code)) {
+          logger.warn('layan', `طابور: ${queueError.code} لرسالة من ${telegramId}`);
+        } else {
+          throw queueError;
+        }
+      }
     } catch (e) {
       logger.error('layan', `خطأ في معالجة رسالة: ${e.message}`);
     }
@@ -307,4 +412,4 @@ async function sendMessage(telegramId, text) {
   return client.sendMessage(telegramId, { message: String(text || '') });
 }
 
-module.exports = { startLayan, stopLayan, isRunning, sendMessage };
+module.exports = { startLayan, stopLayan, isRunning, sendMessage, getReplyTarget };
